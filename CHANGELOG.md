@@ -1,0 +1,106 @@
+# Journal des versions
+
+Les versions suivent le dépôt (`VERSION`), pas Omarchy ni l'installeur de base :
+`versions.env` dit quel Omarchy et quel `boot-arch-linux-on-CM1406` chaque
+version de l'overlay cible.
+
+## v0.1.0 — première version publiable
+
+Rien de tout cela n'a encore été exécuté sur un CM1406 : voir la section « État »
+du README. C'est la version à mettre au point, pas une version stable.
+
+### Ce qui fonctionne, par conception et par test
+
+- **`install.sh`** : une commande depuis la VT2 de ChromeOS. Choisit tout seul
+  entre « clé déjà fabriquée » (overlay seul) et `--fresh` (installeur de base
+  épinglé puis overlay). `--list`, `--dry-run`, `--base`, `--overlay`,
+  `--help`. Pass-through des arguments vers l'installeur de base.
+- **`run-overlay.sh`** : 9 étapes idempotentes et reprenables, état dans
+  `/var/tmp/omarchy-cmed/`, confirmation tapée avant la première écriture,
+  bannière finale qui renvoie au guide de récupération.
+- **Paquets** : dépôt `stable/aarch64` d'Omarchy (le canal que son installeur ARM
+  choisit ; `CMED_OMARCHY_CHANNEL=rc|edge` pour un autre) et son trousseau, gabarits
+  pacman aarch64 d'Omarchy verbatim, listes figées avec empreintes, jeu calculé
+  comme `omarchy-pkg-defaults aarch64` (base + aarch64 − x86_64-only), gestion
+  des échecs paquet par paquet, `db.lck` récupéré, journal complet.
+- **Configuration système** : `omarchy apply system --first-install` exécuté
+  dans la clé, avec `/sys` et `/proc` de l'appareil ; `/etc/skel` d'Omarchy
+  rejoué sur l'utilisateur ; migrations marquées faites.
+- **Démarrage** : noyau ChromeOS re-signé avec `futility` et les clefs de
+  développement, seule la ligne de commande change (ajout de
+  `systemd.unified_cgroup_hierarchy=1`), image d'origine conservée sur la clé,
+  vérification par relecture et par `futility vbutil_kernel --verify`,
+  `crossystem dev_boot_usb=1 dev_boot_signed_only=0` vérifié.
+- **Session** : `omarchy-desktop@<utilisateur>.service` (`PAMName=login`,
+  `XDG_SEAT=seat0`, `uwsm start -g -1 -e -D Hyprland hyprland.desktop`,
+  `Restart=always`), `seatd` avec `SEATD_VTBOUND=0`, wrapper qui choisit le
+  chemin GPU à chaque démarrage (`hyprland-mali` → libmali+shim → llvmpipe) et
+  signale une ligne par démarrage dans le journal.
+- **Secours** : `omarchy-console@<utilisateur>.service` (cage + foot, pixman),
+  désactivée, conflit réciproque avec la session ; `tarkin-display` redirigé
+  vers `omarchy-cmed display` ; suite de diagnostic de l'installeur de base
+  intacte ; guide de récupération recopié sur la clé.
+- **`omarchy-cmed`** : `status`, `doctor`, `display desktop|console`,
+  `gpu auto|off`, `hold show|set`, `update [--allow-kernel]`.
+- **`tests/`** : 35 tests sans matériel — syntaxe de tous les scripts, noms de
+  partitions, détection USB sur un faux `/sys`, fichier d'état (permissions,
+  suppression, reprise), sélection de l'utilisateur, analyse d'arguments
+  d'`install.sh`, cohérence de la release (fichiers installés, unités,
+  empreintes, listes), et la règle du jeu aarch64.
+
+### Décisions notables de cette version
+
+- **Pas de fabrication de clé depuis un PC.** Une première tentative
+  (`scripts/make-stick.sh` + `lib/chroot.sh`, qemu-aarch64 + devkeys) a été
+  écrite puis retirée : sans les clefs de développement et le noyau ChromeOS de
+  l'appareil, elle ne pouvait pas produire une clé qui démarre. La voie PC est
+  documentée comme ce qu'elle est : faire tourner l'installeur de base depuis un
+  PC, pas l'overlay.
+- **Pas de correctif des fichiers d'Omarchy.** Tout ce qui est spécifique à la
+  machine est une unité systemd, un fichier dans `/etc/omarchy-cmed/`, ou un
+  fichier utilisateur créé seulement s'il n'existe pas.
+- **Le noyau ne bouge pas.** `IgnorePkg` est écrit par l'overlay et vérifié à
+  chaque fabrication.
+- **`--no-desktop` vers l'installeur de base** : son Hyprland et son premier
+  démarrage ne sont pas installés, puisque l'overlay apporte Omarchy.
+
+### Corrigé pendant la mise au point de la v0.1.0
+
+- `02-pacman` utilisait `"${run[@]}"` sans jamais définir `run` : sous
+  `set -u`, l'étape aurait échoué à sa première commande. Un `cmed_target_run`
+  unique dans `lib/packages.sh` remplace désormais les quatre copies de la
+  logique arch-chroot/chroot, et un test vérifie qu'aucune étape n'utilise
+  `run` sans l'initialiser.
+- `versions.env` déclarait `CM1406_BASE_VERSION` alors que le code lit
+  `CMED_BASE_VERSION` : l'installeur aurait téléchargé l'archive d'une version
+  vide. Renommé.
+- Les listes de paquets venaient d'un clone HEAD d'Omarchy, pas du tag : quatre
+  paquets d'écart avec la v4.6.0. Ressynchronisées depuis le tag, et
+  `scripts/sync-omarchy-lists.sh` refuse maintenant tout commit autre que celui
+  de `CMED_OMARCHY_VERSION`.
+- Le canal pacman est celui d'Omarchy pour aarch64 (stable), pas edge : sinon le
+  premier `omarchy apply system` basculait silencieusement la clé de canal.
+  Les trois canaux sont livrés verbatim.
+- La retenue du noyau est écrite **après** `omarchy apply system`, qui réécrit
+  `pacman.conf` depuis son propre gabarit et effaçait l'`IgnorePkg`. Elle est
+  vérifiée par `pacman-conf`, pas en lisant le fichier.
+- `systemd` et `glibc` ne sont plus refusés par la liste de l'overlay : ils ne
+  viennent pas d'Omarchy, et les geler aurait privé la clé de mises à jour de
+  sécurité.
+- `omarchy-cmed gpu off` n'avait aucun effet (le marqueur n'était jamais lu) ;
+  il est maintenant lu par la session, et `status`/`doctor` en tiennent compte.
+- La console de secours ne dépend plus du script de l'installeur de base ni de
+  `TARKIN_SESSION` : elle a le sien, `omarchy-console@<utilisateur>`.
+- `--list` fonctionne sans root, comme il doit : c'est la première commande
+  qu'on lance quand rien ne va.
+
+### Connu, non résolu
+
+- Aucune exécution complète sur matériel réel n'est consignée ici.
+- Le décodage vidéo matériel n'est pas mis en place pour ce noyau.
+- Pas d'écran externe (pas de sortie active dans `chromeos-6.6` sur cette
+  carte).
+- La veille reste celle du noyau ChromeOS.
+- `omarchy update` peut échouer à sa vérification de démarrage
+  (`omarchy-update-boot`), qui ne connaît pas cette chaîne de démarrage ; c'est
+  sans effet sur la clé, la partition noyau n'étant gérée par aucun paquet.

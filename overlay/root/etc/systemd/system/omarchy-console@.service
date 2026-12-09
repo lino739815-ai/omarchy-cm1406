@@ -1,0 +1,34 @@
+[Unit]
+Description=Omarchy CM1406 recovery console (cage + foot, software rendering)
+# The way back when the Omarchy session does not come up: a terminal on the
+# panel with no GPU userspace, no seat handover from a compositor and no uwsm.
+# It replaces the base installer's tarkin-console unit (which is masked in
+# step 06) but not its behaviour; the script is this release's own, so recovery
+# never depends on a base file being present or on TARKIN_SESSION being right.
+#
+# NOT enabled by default. `sudo omarchy-cmed display console` enables it for
+# the next boot in place of the desktop.
+After=seatd.service systemd-user-sessions.service
+Wants=seatd.service
+Conflicts=omarchy-desktop@%i.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=%i
+Group=%i
+SupplementaryGroups=video input render audio seat
+Environment=CMED_CONSOLE_USER=%i
+# A display manager would own the seat: refuse rather than fight it, the same
+# check the base installer's console does.
+ExecCondition=/bin/sh -c 'test ! -e /etc/systemd/system/display-manager.service'
+ExecStart=/usr/local/libexec/omarchy-cmed/console
+Restart=always
+RestartSec=3
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
