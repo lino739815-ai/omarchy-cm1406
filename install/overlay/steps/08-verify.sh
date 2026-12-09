@@ -83,6 +83,27 @@ check "base console disabled" "test ! -e '$MNT/etc/systemd/system/multi-user.tar
   "remove that symlink from the stick"
 check "seatd drops its VT requirement" "grep -q SEATD_VTBOUND=0 '$MNT/etc/systemd/system/seatd.service.d/novt.conf'" \
   "rerun step 06"
+# seatd only hands the seat to a user in the "seat" group. Without it Hyprland
+# starts and dies ("could not open seat"), which is indistinguishable from a
+# GPU failure - the single most confusing way for this install to break.
+seat_member() {
+  local gid primary
+  gid="$(awk -F: '$1 == "seat" {print $3}' "$MNT/etc/group")"
+  [[ -n "$gid" ]] || return 1
+  primary="$(awk -F: -v u="$U" '$1 == u {print $4}' "$MNT/etc/passwd")"
+  [[ "$primary" == "$gid" ]] && return 0
+  awk -F: -v g="$gid" -v u="$U" '
+    $3 == g { n = split($4, a, ","); for (i = 1; i <= n; i++) if (a[i] == u) found = 1 }
+    END { exit !found }' "$MNT/etc/group"
+}
+check "user $U is in the seat group (seatd hands out the seat)" "seat_member" \
+  "rerun step 06, or: usermod -aG seat $U inside the stick"
+check "PAM service omarchy-login and its greetd stack exist" \
+  "test -f '$MNT/etc/pam.d/omarchy-login' && test -f '$MNT/etc/pam.d/greetd'" \
+  "install omarchy-settings and greetd, then rerun step 06 (a missing include fails the session closed)"
+check "PAM reads the session-type file omarchy-login points at" \
+  "test -f '$MNT/usr/share/omarchy/default/splash/login-session.env'" \
+  "omarchy-settings did not install its tree; the session would not be recorded as Wayland"
 check "session wrapper is executable" "test -x '$MNT/usr/local/bin/cmed-omarchy-session'" \
   "rerun step 06"
 # The hold, as pacman itself resolves it (not as the file looks): Omarchy

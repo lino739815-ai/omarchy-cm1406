@@ -230,7 +230,11 @@ elif ((WIPE_STATE)); then
   say "  --wipe-state: ChromeOS's saved state (logins, files, Android apps) is cleared too."
 fi
 say
-say "The disk is not repartitioned. What it writes over is ROOT-C's filesystem only."
+if ((ERASE_CHROMEOS)); then
+  say "The partition table IS rebuilt: ChromeOS is gone and cannot boot any more."
+else
+  say "The disk is not repartitioned. What it writes over is ROOT-C's filesystem only."
+fi
 if ((TOO_SMALL && !ERASE_CHROMEOS)); then
   say "This plan cannot run yet: ROOT-C needs at least $root_c_need_gib GiB."
   say "See 'Ce que le script ne fait pas' in docs/INTERNE.md."
@@ -365,9 +369,16 @@ if ((ERASE_CHROMEOS)); then
     warn "The rebuilt table is not visible yet (kernel still holds the old one). Reboot from the stick and run this again: the table is written, nothing else was."
     die "Stopping here rather than copying onto a partition the running kernel cannot see."
   }
+  # Re-derive the partition numbers from the table that now exists. The numbers
+  # read before the rebuild belong to ChromeOS's layout (KERN-C was 6) and
+  # using them here would point cgpt at whatever now sits in partition 6.
+  kern_c_no="${kern_c##*[!0-9]}"
+  root_c_no="${root_c##*[!0-9]}"
+  [[ $((kern_c_no + 1)) -eq "$root_c_no" ]] ||
+    die "After rebuilding $DEV, KERN-C is partition $kern_c_no and ROOT-C $root_c_no: they must be adjacent for root=PARTUUID=%U/PARTNROFF=1. Nothing was booted; restore the table with sgdisk --load-backup=/var/lib/omarchy-cmed/gpt-before.bin $DEV"
   root_c_bytes="$(blockdev --getsize64 "$root_c" 2>/dev/null || echo 0)"
   TOO_SMALL=0
-  say "ChromeOS erased: KERN-C $(($(blockdev --getsize64 "$kern_c") / 1024 / 1024)) MiB, ROOT-C $((root_c_sectors * sector / 1024 / 1024 / 1024)) GiB (the rest of the disk)."
+  say "ChromeOS erased: KERN-C $(($(blockdev --getsize64 "$kern_c") / 1024 / 1024)) MiB (partition $kern_c_no), ROOT-C $((root_c_sectors * sector / 1024 / 1024 / 1024)) GiB (partition $root_c_no, the rest of the disk)."
 fi
 
 # --- 3. format and mount ROOT-C (the only copy) ------------------------------
@@ -441,8 +452,14 @@ rm -f "$TARGET/boot/vmlinuz-linux-aarch64" 2>/dev/null || true
 # The boot-good unit: on the internal disk, KERN-C must be marked successful
 # once Omarchy is up, or the firmware's tries counter will fall back to
 # ChromeOS after a reboot.
-install -D -m 755 /usr/local/libexec/omarchy-cmed/boot-good "$TARGET/usr/local/libexec/omarchy-cmed/boot-good"
-install -D -m 644 /usr/local/libexec/omarchy-cmed/boot-good.service \
+#
+# Both files are already installed on this stick by step 06, from the release's
+# overlay/root tree. The unit is NOT in overlay/root/usr/local/libexec (its
+# source is overlay/root/etc/systemd/system), so it has to be copied from where
+# systemd reads it - /etc/systemd/system - not from a sibling of the script.
+install -D -m 755 /usr/local/libexec/omarchy-cmed/boot-good \
+  "$TARGET/usr/local/libexec/omarchy-cmed/boot-good"
+install -D -m 644 /etc/systemd/system/omarchy-cmed-boot-good.service \
   "$TARGET/etc/systemd/system/omarchy-cmed-boot-good.service"
 mkdir -p "$TARGET/etc/systemd/system/multi-user.target.wants"
 ln -sfn /etc/systemd/system/omarchy-cmed-boot-good.service \
@@ -515,11 +532,22 @@ elif ((WIPE_STATE)); then
   fi
 fi
 
-command -v crossystem >/dev/null 2>&1 && {
+# The developer-mode flags the boot depends on. dev_boot_usb=1 came from the
+# stick (the base installer and step 05-kernel set it) and is a global
+# firmware flag, but say it again: on a machine where that write was refused,
+# KERN-C would never be tried and the reboot below would silently go back to
+# ChromeOS. dev_default_boot=disk points the developer screen at the internal
+# disk, which is where the clone now lives.
+if command -v crossystem >/dev/null 2>&1; then
+  crossystem dev_boot_signed_only=0 >/dev/null 2>&1 || true
   crossystem dev_default_boot=disk 2>/dev/null &&
     say "   crossystem dev_default_boot=disk (the machine starts from the internal disk)"
   crossystem dev_boot_usb=1 >/dev/null 2>&1 || true
-}
+  signed_only="$(crossystem dev_boot_signed_only 2>/dev/null || echo unknown)"
+  [[ "$signed_only" == 0 ]] ||
+    warn "dev_boot_signed_only reads $signed_only, not 0: the firmware may refuse the devkey-signed KERN-C. Set it at the developer screen (Ctrl+D prompt) or run: sudo crossystem dev_boot_signed_only=0"
+fi
+
 
 cat <<EOF
 
@@ -530,16 +558,30 @@ Next:
  1. Shut down. The internal disk now has the same system, with Omarchy's
     kernel in KERN-C.
  2. Power on with NO stick plugged in: Omarchy starts from the internal disk.
+$( if ((ERASE_CHROMEOS)); then
+cat <<'ERASED'
+    KERN-C is the only system on this disk: ChromeOS is gone, so there is
+    nothing to fall back to. If this first boot fails, plug the stick back in
+    and run this command again once it is fixed.
+ERASED
+else
+cat <<'KEPT'
     KERN-C has ONE try: if the clone does not start, the firmware falls back
     to ChromeOS by itself, so a failed first boot costs a reboot, not the
     machine.
+KEPT
+fi )
  3. Keep the stick: it is now a rescue system. It boots the same system, and
     it is what you use if the internal disk ever fails to start.
 
 Verify from the new system:   omarchy-cmed status   (says "internal disk $DEV")
-Back to ChromeOS, from Omarchy: sudo omarchy-cmed chromeos   (then reboot)
-Undo entirely:                ChromeOS recovery image on a stick, which
-                              rewrites this disk (docs/INTERNE.md).
+$( if ((ERASE_CHROMEOS)); then
+printf '%s\n' "ChromeOS is erased: sudo omarchy-cmed chromeos refuses by design."
+printf '%s\n' "Bringing ChromeOS back means the official recovery image (it rewrites"
+printf '%s\n' "this disk), or restoring the saved table first - see docs/INTERNE.md."
+else
+printf '%s\n' "Back to ChromeOS, from Omarchy: sudo omarchy-cmed chromeos   (then reboot)"
+fi )
 ==========================================================================
 EOF
 

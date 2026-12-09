@@ -379,6 +379,94 @@ class ReleaseConsistency(unittest.TestCase):
         step = (REPO / "install/overlay/steps/06-session.sh").read_text()
         self.assertIn("omarchy-desktop@$U.service", step)   # enabled for the user
 
+
+    def test_boot_good_finds_kern_c_by_partlabel_not_label(self):
+        """`blkid -L KERN-C` never matches: a kernel slot has no filesystem.
+
+        boot-good is what marks KERN-C successful. If it cannot find the slot
+        it exits 0 silently, the slot keeps its single try, and the firmware
+        drops the machine back to ChromeOS after one boot. The lookup has to
+        be by PARTLABEL, the same way cmed-install-emmc does it.
+        """
+        text = (REPO / "overlay/root/usr/local/libexec/omarchy-cmed/boot-good").read_text()
+        self.assertNotIn('kern_c="$(blkid -L KERN-C', text)
+        self.assertIn("blkid -s PARTLABEL -o value", text)
+        self.assertIn('== "KERN-C"', text)
+
+    def test_erase_leaves_kern_partition_number_from_the_new_table(self):
+        """--erase-chromeos rebuilds the table; numbers read before it are stale.
+
+        Before the rebuild KERN-C is partition 6 on a ChromeOS disk and after
+        it is partition 1. cgpt add -i <number> at the end must use the number
+        the rebuilt table actually has, or it sets attributes on a partition
+        that no longer is the kernel.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        erase = text.split("# --- 2. optionally: erase ChromeOS", 1)[1]
+        erase = erase.split("# --- 3. format and mount ROOT-C", 1)[0]
+        self.assertIn('kern_c_no="${kern_c##*[!0-9]}"', erase)
+        self.assertIn('root_c_no="${root_c##*[!0-9]}"', erase)
+        # and the adjacency the kernel's root= relies on is re-checked there
+        self.assertIn('kern_c_no + 1', erase)
+
+    def test_the_unit_the_clone_copies_is_where_systemd_reads_it(self):
+        """The unit is not in libexec; copying from there would fail.
+
+        overlay/root/etc/systemd/system/omarchy-cmed-boot-good.service is
+        installed by step 06 to /etc/systemd/system. cmed-install-emmc used to
+        copy it from /usr/local/libexec/omarchy-cmed/, where no such file
+        exists, so the clone would ship no boot-good unit at all.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        self.assertNotIn("install -D -m 644 /usr/local/libexec/omarchy-cmed/boot-good.service", text)
+        self.assertIn("install -D -m 644 /etc/systemd/system/omarchy-cmed-boot-good.service", text)
+        self.assertTrue(
+            (REPO / "overlay/root/etc/systemd/system/omarchy-cmed-boot-good.service").is_file()
+        )
+
+    def test_the_plan_does_not_claim_the_disk_is_never_repartitioned(self):
+        """With --erase-chromeos the table IS rebuilt; saying otherwise is a lie.
+
+        The same paragraph used to print in both modes, telling someone about
+        to erase ChromeOS that the disk would not be repartitioned.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        plan = text.split("say \"This will turn $DEV", 1)[1].split("if ((!DO_COPY))", 1)[0]
+        self.assertIn("The partition table IS rebuilt", plan)
+        self.assertIn("The disk is not repartitioned", plan)
+        # the "not repartitioned" line is guarded, the other one is guarded too
+        self.assertIn("if ((ERASE_CHROMEOS)); then\n  say \"The partition table IS rebuilt", plan)
+        # and the closing screen stops promising a way back that does not exist
+        self.assertIn("ChromeOS is erased: sudo omarchy-cmed chromeos refuses by design.", text)
+
+    def test_the_session_user_is_guaranteed_a_seat(self):
+        """seatd only hands the seat to a member of the "seat" group.
+
+        Without it Hyprland dies with "could not open seat", which looks
+        exactly like a GPU problem. Step 06 has to put the user there (or
+        create the group), and step 08 has to fail if it did not work.
+        """
+        step = (REPO / "install/overlay/steps/06-session.sh").read_text()
+        self.assertIn('seat_gid="$(awk', step)          # finds or creates the group
+        self.assertIn("in_seat()", step)                # and can prove membership
+        self.assertIn('"$MNT/etc/group.cmed"', step)    # rewrites the target's group file
+        self.assertIn("without it, seatd refuses the session", step)
+        verify = (REPO / "install/overlay/steps/08-verify.sh").read_text()
+        self.assertIn("seat_member()", verify)
+        self.assertIn("is in the seat group", verify)
+
+    def test_pam_stack_the_session_needs_is_checked(self):
+        """omarchy-login includes the greetd stack and reads login-session.env.
+
+        A missing include fails PAM closed: no session, black screen. Both are
+        checked by step 08 and named by step 06.
+        """
+        verify = (REPO / "install/overlay/steps/08-verify.sh").read_text()
+        self.assertIn("/etc/pam.d/greetd", verify)
+        self.assertIn("usr/share/omarchy/default/splash/login-session.env", verify)
+        step = (REPO / "install/overlay/steps/06-session.sh").read_text()
+        self.assertIn("/etc/pam.d/greetd", step)
+
     def test_pacman_templates_cover_every_channel(self):
         # Omarchy's own aarch64 templates, for all three channels: the channel
         # is a setting, and a missing one makes the overlay refuse a channel

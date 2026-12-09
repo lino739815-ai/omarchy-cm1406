@@ -25,7 +25,18 @@ root_src="$(findmnt -no SOURCE / 2>/dev/null || true)"
 root_disk="$(lsblk -no PKNAME "$root_src" 2>/dev/null | head -1 || true)"
 [[ "/dev/${root_disk:-}" == "$disk" ]] || exit 0
 
-kern_c="$(blkid -L KERN-C 2>/dev/null || true)"
+# By PARTLABEL, never by filesystem label: a ChromeOS kernel slot is a raw
+# vboot blob with no filesystem at all, so `blkid -L KERN-C` finds nothing on
+# a real disk and this script would silently do nothing - leaving KERN-C
+# unmarked, losing its single try, and dropping the machine back to ChromeOS
+# after one boot. The same mistake was already fixed in cmed-install-emmc.
+# The name lives in the GPT, which is what the firmware goes by too.
+kern_c=""
+for p in "$disk"?*; do
+  [[ -b "$p" ]] || continue
+  [[ "$(blkid -s PARTLABEL -o value "$p" 2>/dev/null || true)" == "KERN-C" ]] &&
+    { kern_c="$p"; break; }
+done
 [[ -n "$kern_c" && "$kern_c" == "$disk"* ]] || exit 0
 
 command -v cgpt >/dev/null 2>&1 || { echo "cmed-boot-good: cgpt missing, boot order unchanged" >&2; exit 0; }

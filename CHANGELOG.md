@@ -31,6 +31,40 @@ fausse dans la documentation :
   Il n'y a pas de menu de ce genre. `omarchy-cmed chromeos` a été ajouté, et il
   refuse quand `KERN-C` est le seul emplacement amorçable.
 
+### Corrigé après un second audit, fichier par fichier
+
+Six défauts de plus, dont trois qui auraient cassé le clone sur la machine :
+
+- **`boot-good` ne trouvait jamais `KERN-C`.** Il utilisait encore `blkid -L`
+  sur une partition noyau (donc sans système de fichiers) : la recherche
+  échouait, le script sortait en silence avec le code 0, et `KERN-C` n'était
+  jamais marqué réussi. Il perdait son unique essai et le firmware revenait à
+  ChromeOS **au deuxième démarrage**. Désormais par `PARTLABEL`, et vérifié par
+  un test qui exécute la fonction sur un disque simulé.
+- **`--erase-chromeos` gardait les numéros de partition de l'ancienne table.**
+  `kern_c_no` valait 6 (position de `KERN-C` sur un disque ChromeOS) ; après la
+  reconstruction, `KERN-C` est la partition 1. Le `cgpt add` final aurait donc
+  réglé l'ordre de démarrage sur une partition qui n'est plus le noyau. Les
+  numéros sont maintenant relus dans la table reconstruite, et leur adjacence
+  revérifiée.
+- **Le clone ne recevait pas l'unité `boot-good`.** `cmed-install-emmc` la
+  copiait depuis `/usr/local/libexec/omarchy-cmed/boot-good.service`, où elle
+  n'existe pas (elle est dans `/etc/systemd/system`). Le disque interne se
+  serait donc installé **sans** le mécanisme qui empêche le retour à ChromeOS.
+- **Le plan affirmait « le disque n'est pas repartitionné » même avec
+  `--erase-chromeos`**, et l'écran final promettait encore « retour à ChromeOS »
+  après l'avoir effacé. Les deux textes distinguent maintenant les deux modes.
+- **L'utilisateur n'était pas garanti d'être dans le groupe `seat`.** `seatd`
+  ne donne le siège qu'aux membres de ce groupe ; rien dans Omarchy 4.6.0 ne
+  l'accorde (l'installeur de base le fait, lui). Sans lui, Hyprland démarre et
+  meurt sur « could not open seat », ce qui ressemble exactement à une panne
+  GPU. L'étape 06 le vérifie et corrige, l'étape 08 échoue si ce n'est pas le
+  cas.
+- **`crossystem dev_boot_signed_only=0` n'était pas reposé** par
+  `cmed-install-emmc` (seule l'étape 05 le faisait, pour la clé). C'est un
+  réglage global du firmware : s'il avait été refusé, `KERN-C` ne serait jamais
+  essayé. Il est maintenant posé, relu, et signalé s'il ne vaut pas 0.
+
 ### Ce qui fonctionne, par conception et par test
 
 - **`cmed-install-emmc`** : le second temps, depuis la clé. Copie son noyau
@@ -78,7 +112,7 @@ fausse dans la documentation :
   intacte ; guide de récupération recopié sur la clé.
 - **`omarchy-cmed`** : `status`, `doctor`, `display desktop|console`,
   `gpu auto|off`, `hold show|set`, `update [--allow-kernel]`.
-- **`tests/`** : 52 tests sans matériel — syntaxe de tous les scripts, noms de
+- **`tests/`** : 58 tests sans matériel — syntaxe de tous les scripts, noms de
   partitions, détection USB sur un faux `/sys`, fichier d'état (permissions,
   suppression, reprise), sélection de l'utilisateur, analyse d'arguments
   d'`install.sh`, cohérence de la release (fichiers installés, unités,
