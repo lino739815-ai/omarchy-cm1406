@@ -87,9 +87,14 @@ cmed-install-emmc                  # le plan, sans rien écrire
 sudo cmed-install-emmc --copy      # le faire
 ```
 
-ChromeOS reste sur le disque (partitions A/B et `STATE` intactes) et reste
-sélectionnable au menu du firmware ; la clé devient le système de secours.
-Détails, limites et retour en arrière : [`docs/INTERNE.md`](docs/INTERNE.md).
+Sur un disque **d'origine**, `ROOT-C` fait 0 secteur : il faut d'abord réduire
+`STATE` (le script s'arrête et donne les chiffres ; la découpe est décrite pas à
+pas dans [`docs/INTERNE.md`](docs/INTERNE.md), elle n'est pas automatisée).
+ChromeOS reste sur le disque (partitions A/B et `STATE` intactes) ; le premier
+démarrage n'a **qu'un essai**, donc un clone qui ne démarre pas retombe sur
+ChromeOS tout seul. Pour reprendre ChromeOS volontairement :
+`sudo omarchy-cmed chromeos`. La clé devient le système de secours. Détails,
+limites et retour en arrière : [`docs/INTERNE.md`](docs/INTERNE.md).
 
 En détail : [`docs/INSTALLATION.md`](docs/INSTALLATION.md). Récupération :
 [`docs/RECUPERATION.md`](docs/RECUPERATION.md). Guide d'usage :

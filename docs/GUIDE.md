@@ -117,9 +117,10 @@ précède reste vrai, avec trois différences :
   jour l'autre).
 - **`omarchy-cmed status`** affiche `internal disk <disque>` : c'est le signe que
   vous êtes sur le clone. Sans cette ligne, vous êtes sur la clé.
-- **ChromeOS est toujours là**, sur les partitions A/B : le menu du firmware
-  (écran « OS verification is OFF ») le propose encore. Ne le prenez pas pour un
-  retour en arrière : ChromeOS trouvera son `STATE` dans l'état où il l'a laissé.
+- **ChromeOS est toujours là**, sur les partitions A/B, intact. Il ne démarre
+  plus tout seul (Omarchy passe avant), et l'écran développeur n'offre pas de
+  choix de noyau : pour y retourner, `sudo omarchy-cmed chromeos` puis
+  redémarrer. Il retrouvera son `STATE` dans l'état où il l'a laissé.
 
 Mettre à jour l'un ne met pas à jour l'autre : les deux systèmes ont leurs
 propres paquets. Pour rafraîchir le clone après une mise à jour de la clé, il

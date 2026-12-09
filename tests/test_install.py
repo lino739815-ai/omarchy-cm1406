@@ -110,6 +110,72 @@ class InternalDiskInstall(unittest.TestCase):
         self.assertEqual(set(m.group(1).split()), {"rsync", "e2fsprogs", "vboot-utils"})
 
 
+    def test_new_kernel_slot_has_one_try_so_chromeos_can_take_over(self):
+        """A clone that does not boot must fall back by itself.
+
+        cgpt marks a kernel slot successful before the firmware trusts it; if
+        the script marked KERN-C successful up front, a broken clone would
+        leave the machine with no fallback. The slot has to start unproven.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        self.assertIn('-S 0 -T 1 -P "$prio"', text)
+        self.assertNotIn('-S 1 -T 0 -P "$prio"', text)
+        # and the priority must clear every slot, not just KERN-A
+        self.assertIn("prio=$(( best + 1 ))", text)
+        self.assertNotIn("a_prio", text)
+
+    def test_root_is_found_by_partuuid_not_by_a_label(self):
+        """LABEL=OMARCHY is only unique while one copy exists on the machine."""
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        self.assertIn("PARTUUID=$root_c_partuuid", text)
+        self.assertNotIn("LABEL=OMARCHY  /", text)
+
+    def test_kernel_slot_is_found_by_partlabel(self):
+        """A kernel slot has no filesystem, so blkid -L cannot find it."""
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        self.assertIn("part_by_label KERN-C", text)
+        # the assignment, not the explanatory comment that names the mistake
+        self.assertNotIn('kern_c="$(blkid -L KERN-C', text)
+        self.assertNotIn('root_c="$(blkid -L ROOT-C', text)
+        self.assertIn("must be adjacent", text)
+
+    def test_the_way_back_to_chromeos_exists_and_survives_a_doubt(self):
+        """Docs used to promise a firmware kernel picker; there is none.
+
+        Going back to ChromeOS is lowering KERN-C, and it must be a command,
+        not a paragraph; and it must refuse when no slot would remain bootable.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/omarchy-cmed").read_text()
+        self.assertIn("cmd_chromeos", text)
+        self.assertIn("chromeos) cmd_chromeos", text)
+        self.assertIn('cgpt add -i "$n" -S 0 -T 0 -P 0 "$disk"', text)
+        self.assertIn("Refusing to disable it", text)
+        # and the check runs before need_root, so the refusal is reachable
+        # without a real disk (and testable)
+        body = text.split("cmd_chromeos() {", 1)[1].split("\n# The boot path", 1)[0]
+        self.assertLess(body.index("internal-disk is missing"), body.index("need_root"))
+
+    def test_clone_is_refused_when_it_would_not_fit(self):
+        """rsync must not fail halfway: a full ROOT-C leaves the disk unbootable.
+
+        The kernel modules, /usr and /var of a real Omarchy are not tiny; the
+        check has to be a real comparison, not a fixed 16 GiB floor.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        self.assertIn("free_after", text)
+        self.assertIn("is an unbootable clone", text)
+        # the check must come before the copy, not after it
+        self.assertLess(text.index("free_after"), text.index('"${RSYNC[@]}" || die'))
+
+    def test_docs_do_not_promise_a_firmware_kernel_menu(self):
+        for name in ("docs/INTERNE.md", "docs/GUIDE.md", "README.md", "docs/RECUPERATION.md"):
+            text = (REPO / name).read_text()
+            for bad in ("sélectionnable au menu du firmware",
+                        "au menu du firmware (écran",
+                        "le menu du firmware\n  (écran"):
+                self.assertNotIn(bad, text, f"{name} still promises a firmware kernel picker")
+
+
 class PacmanHold(unittest.TestCase):
     """cmed_write_pacman_hold is the one thing that must survive Omarchy
     rewriting pacman.conf, so it is exercised against real files."""
