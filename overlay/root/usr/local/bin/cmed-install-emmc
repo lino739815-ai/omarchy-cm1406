@@ -190,14 +190,53 @@ fi
 root_c_bytes="$(blockdev --getsize64 "$root_c" 2>/dev/null || echo 0)"
 need_bytes="$(df -B1 --output=used / 2>/dev/null | tail -1 | tr -d ' ')"
 need_bytes="${need_bytes:-0}"
+# This is the expected case on a stock ChromeOS disk: KERN-C and ROOT-C are
+# placeholders the ChromeOS build keeps at zero length, and the space only
+# exists after STATE is shrunk. The Lenovo port on this same SoC had to do
+# exactly that (STATE 110.8 -> 8 GiB) before KERN-C (64 MiB) and ROOT-C
+# (102.7 GiB) existed.
+#
+# Computed here, acted on after the plan and after --copy: the default run's
+# job is to explain the situation, not to die before showing it.
+TOO_SMALL=0
+((root_c_bytes < 16 * 1024 * 1024 * 1024)) && TOO_SMALL=1
+root_c_need_gib=$(( (need_bytes + 1023 * 1024 * 1024 + 1023) / 1024 / 1024 / 1024 ))
+
+say
+say "This will turn $DEV (the internal disk) into this stick's Omarchy:"
+say "  kernel : $KERN_SRC -> KERN-C ($kern_c), the stick's own devkey-signed image"
+say "  root   : / (this running system, $((need_bytes / 1024 / 1024)) MiB) -> ROOT-C ($root_c, $((root_c_bytes / 1024 / 1024)) MiB)"
 if ((root_c_bytes < 16 * 1024 * 1024 * 1024)); then
-  # This is the expected case on a stock ChromeOS disk: KERN-C and ROOT-C are
-  # placeholders the ChromeOS build keeps at zero length, and the space only
-  # exists after STATE is shrunk. The Lenovo port on this same SoC had to do
-  # exactly that (STATE 110.8 -> 8 GiB) before KERN-C (64 MiB) and ROOT-C
-  # (102.7 GiB) existed. This script will not do that cut: it is an edit of the
-  # partition table on a machine whose only way back depends on that table.
-  die "ROOT-C on $DEV is only $((root_c_bytes / 1024 / 1024 / 1024)) GiB, but this system needs $((need_bytes / 1024 / 1024)) MiB.
+  say
+  warn "ROOT-C is too small on this disk ($((root_c_bytes / 1024 / 1024)) MiB). A stock ChromeOS disk has no room here yet:"
+  warn "STATE has to be shrunk first (docs/INTERNE.md). --copy would refuse after this plan."
+fi
+say "  boot   : KERN-C above every slot, ONE try, not marked successful yet"
+say "           (if the clone does not start, the firmware falls back to ChromeOS)"
+say "  ChromeOS stays on the disk, untouched; sudo omarchy-cmed chromeos makes it boot again."
+if ((WIPE_STATE)); then
+  say "  --wipe-state: ChromeOS's saved state (logins, files, Android apps) is cleared too."
+fi
+say
+say "The disk is not repartitioned. What it writes over is ROOT-C's filesystem only."
+if ((TOO_SMALL)); then
+  say "This plan cannot run yet: ROOT-C needs at least $root_c_need_gib GiB."
+  say "See 'Ce que le script ne fait pas' in docs/INTERNE.md."
+fi
+say
+
+if ((!DO_COPY)); then
+  if ((TOO_SMALL)); then
+    say
+    info "Plan only, and --copy would stop here."
+  else
+    info "Plan only. Run with --copy to do it."
+  fi
+  exit 0
+fi
+
+if ((TOO_SMALL)); then
+  die "ROOT-C on $DEV is only $((root_c_bytes / 1024 / 1024)) MiB, and this system needs $((need_bytes / 1024 / 1024)) MiB.
 
 A stock ChromeOS disk has no usable ROOT-C: KERN-C and ROOT-C are zero-length
 placeholders, and the space they need is inside STATE. Getting it means
@@ -205,34 +244,11 @@ shrinking STATE, which edits the partition table - not done automatically here
 (it is documented, with the exact numbers, in docs/INTERNE.md).
 
 What has to exist before this command can work:
-  KERN-C  64 MiB, type 'ChromeOS kernel', starting 1 MiB after STATE ends
-  ROOT-C  at least $(( (need_bytes + 1023 * 1024 * 1024) / 1024 / 1024 / 1024 )) GiB, the partition right after KERN-C
+  KERN-C  64 MiB, type 'ChromeOS kernel', the partition right after STATE
+  ROOT-C  at least $root_c_need_gib GiB, immediately after KERN-C
   STATE   shrunk by that much (its first 64 MiB zeroed so ChromeOS rebuilds it empty)
 
 Nothing on $DEV was changed."
-fi
-
-say
-say "This will turn $DEV (the internal disk) into this stick's Omarchy:"
-say "  kernel : $KERN_SRC -> KERN-C ($kern_c), the stick's own devkey-signed image"
-say "  root   : / (this running system, $((need_bytes / 1024 / 1024)) MiB) -> ROOT-C ($root_c, $((root_c_bytes / 1024 / 1024 / 1024)) GiB)"
-if ((root_c_bytes < 16 * 1024 * 1024 * 1024)); then
-  say
-  warn "ROOT-C is too small on this disk ($((root_c_bytes / 1024 / 1024)) MiB). A stock ChromeOS disk has no room here yet:"
-  warn "STATE has to be shrunk first (docs/INTERNE.md). --copy would refuse after this plan."
-fi
-say "  boot   : KERN-C set ahead of KERN-A/B, so the machine starts Omarchy by itself"
-say "  ChromeOS stays on the disk, untouched; sudo omarchy-cmed chromeos makes it boot again."
-if ((WIPE_STATE)); then
-  say "  --wipe-state: ChromeOS's saved state (logins, files, Android apps) is cleared too."
-fi
-say
-say "The disk is not repartitioned. What it writes over is ROOT-C's filesystem only."
-say
-
-if ((!DO_COPY)); then
-  info "Plan only. Run with --copy to do it."
-  exit 0
 fi
 
 if ((!ASSUME_YES)); then

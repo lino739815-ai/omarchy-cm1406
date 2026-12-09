@@ -155,6 +155,18 @@ class InternalDiskInstall(unittest.TestCase):
         body = text.split("cmd_chromeos() {", 1)[1].split("\n# The boot path", 1)[0]
         self.assertLess(body.index("internal-disk is missing"), body.index("need_root"))
 
+    def test_plan_is_printable_even_when_the_disk_has_no_room(self):
+        """The default run explains; it must not die before showing the plan.
+
+        A stock ChromeOS disk has a zero-length ROOT-C. Someone running the
+        command with no arguments has to learn why, from the plan itself, not
+        from a refusal that arrives before any of it is printed.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        plan = text.index("This will turn $DEV")
+        refusal = text.index("if ((TOO_SMALL)); then\n  die")
+        self.assertLess(plan, refusal, "the plan must be printed before the refusal")
+
     def test_clone_is_refused_when_it_would_not_fit(self):
         """rsync must not fail halfway: a full ROOT-C leaves the disk unbootable.
 
