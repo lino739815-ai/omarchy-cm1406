@@ -40,6 +40,11 @@ fausse dans la documentation :
   debout. Ne repartitionne jamais. Sur un disque d'origine, `ROOT-C` fait
   0 secteur : le script s'arrête et donne les chiffres, la découpe de `STATE`
   est décrite dans `docs/INTERNE.md`, pas automatisée.
+- **`cmed-install-emmc --erase-chromeos`** : efface ChromeOS et donne tout le
+  disque à Omarchy (table reconstruite : `KERN-C` 64 Mio en partition 1,
+  `ROOT-C` tout le reste ; ancienne table sauvegardée avant, confirmation
+  `ERASE`). C'est le mode « Omarchy remplace ChromeOS » ; sans lui, ChromeOS
+  reste sur le disque.
 - **`omarchy-cmed chromeos`** : remet ChromeOS en tête du démarrage depuis
   Omarchy (il n'y a pas de choix de noyau à l'écran développeur).
 - **`install.sh`** : une commande depuis la VT2 de ChromeOS. Choisit tout seul
@@ -73,7 +78,7 @@ fausse dans la documentation :
   intacte ; guide de récupération recopié sur la clé.
 - **`omarchy-cmed`** : `status`, `doctor`, `display desktop|console`,
   `gpu auto|off`, `hold show|set`, `update [--allow-kernel]`.
-- **`tests/`** : 50 tests sans matériel — syntaxe de tous les scripts, noms de
+- **`tests/`** : 52 tests sans matériel — syntaxe de tous les scripts, noms de
   partitions, détection USB sur un faux `/sys`, fichier d'état (permissions,
   suppression, reprise), sélection de l'utilisateur, analyse d'arguments
   d'`install.sh`, cohérence de la release (fichiers installés, unités,

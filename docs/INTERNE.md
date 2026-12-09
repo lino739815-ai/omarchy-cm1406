@@ -1,124 +1,111 @@
-# Installer Omarchy sur le disque interne (à la place de ChromeOS)
+# Installer Omarchy sur le disque interne
 
 Deux moitiés, dans cet ordre :
 
 1. **Depuis ChromeOS (VT2)** : `install.sh` met Omarchy complet sur la clé USB.
-2. **Depuis la clé** : `sudo cmed-install-emmc --copy` clone la clé sur le
-   disque interne. La machine démarre ensuite sur Omarchy, sans clé.
+2. **Depuis la clé** : `sudo cmed-install-emmc --copy` met Omarchy sur le disque
+   interne. La machine démarre ensuite sur Omarchy, sans clé.
 
 La clé reste un système de secours complet : c'est elle qui vous sauve si le
 disque interne ne démarre plus.
 
-## Ce que fait le script, et ce qu'il ne fait pas
+## Deux façons d'occuper le disque, et une seule qui efface ChromeOS
 
-Il **ne repartitionne pas** le disque. C'est la différence avec un
-« reformatage façon Chromebook », et c'est volontaire : la table de partitions
-est ce dont la récupération ChromeOS a besoin, et cette machine n'a pas d'autre
-voie de retour. Le disque d'un Chromebook contient déjà deux emplacements
-inutilisés quand ChromeOS n'est plus ce qu'on veut démarrer :
-
-| Partition | Taille typique | Ce qu'elle devient |
+| | Sans option (défaut) | Avec `--erase-chromeos` |
 |---|---|---|
-| `KERN-C` | **0 sur un disque d'origine**, 64 Mio après | l'image noyau de la clé, re-signée avec les clefs de développement |
-| `ROOT-C` | **0 sur un disque d'origine**, ~100 Gio après | le système de la clé, copié (ext4) |
-| `KERN-A/B`, `ROOT-A/B` | — | ChromeOS, **intact** (ni lu ni écrit) |
-| `STATE` | 8–100 Gio | les données ChromeOS, **intactes** sauf `--wipe-state` |
+| `KERN-C` / `ROOT-C` | écrits dedans, table intacte | la table est **reconstruite** |
+| `ROOT-C` | reste la taille qu'elle a | prend **tout le reste du disque** |
+| ChromeOS | reste sur le disque, ne démarre plus | **effacé**, plus rien à démarrer |
+| Retour à ChromeOS | `omarchy-cmed chromeos` | image de récupération officielle |
+| Répartition | aucune | oui, avec la table sauvegardée avant |
 
-> **Important, et c'est la limite de ce script.** Sur un disque ChromeOS
-> d'origine, `KERN-C` et `ROOT-C` sont des **emplacements de longueur nulle** :
-> ChromeOS réserve les numéros, pas l'espace. Le port Lenovo, sur la même puce,
-> a dû **réduire `STATE` de 110,8 à 8 Gio** pour que `KERN-C` (64 Mio) et
-> `ROOT-C` (102,7 Gio) existent. `cmed-install-emmc` ne fait pas cette découpe :
-> c'est une modification de la table de partitions sur une machine dont le seul
-> retour dépend de cette table. Il s'arrête, dit combien d'espace il faut, et
-> ne touche à rien. Vérifiez d'abord :
->
-> ```sh
-> sudo cgpt show /dev/mmcblk0        # la colonne Size de KERN-C et ROOT-C
-> ```
+Le défaut est prudent : il n'écrit que dans deux partitions existantes. Sur un
+disque **d'origine**, elles font 0 secteur et il ne peut donc rien faire — voir
+« La question de l'espace ». `--erase-chromeos` est la voie qui donne vraiment le
+disque à Omarchy, et c'est celle qui correspond à « remplacer ChromeOS ».
 
-Le script :
+## Ce que fait `cmed-install-emmc`
 
-1. copie l'image noyau de la clé dans `KERN-C` et la vérifie avec `futility` ;
-2. formate `ROOT-C` en ext4 (label `OMARCHY`) et y copie le système en cours
-   (`rsync -aHAX`, sans `/proc`, `/sys`, `/dev`, `/run`, ni les montages
-   externes) ;
-3. écrit un `fstab` qui adresse `/` par **PARTUUID** (pas par label : un label
-   n'est unique que s'il n'existe qu'une copie du système sur la machine),
-   installe l'unité `omarchy-cmed-boot-good` et enregistre `internal-disk` ;
-4. met `KERN-C` en tête de l'ordre de démarrage, **avec un seul essai et non
-   marqué réussi** (`cgpt add -S 0 -T 1 -P …`).
+**Avec `--erase-chromeos`**, d'abord, et avant toute copie :
 
-Le point 4 est le cœur du filet de sécurité. Un noyau ChromeOS a trois
+1. sauvegarde de la table actuelle (`sgdisk --backup`, `cgpt show`) sur la clé
+   puis dans le clone ;
+2. reconstruction : `KERN-C` (64 Mio, type noyau ChromeOS) en partition 1,
+   `ROOT-C` (tout le reste, type données Linux) en partition 2, alignées 1 Mio ;
+3. la demande de confirmation est différente : il faut taper **`ERASE`**, pas
+   `YES`.
+
+Puis, dans les deux modes :
+
+4. copie l'image noyau de la clé dans `KERN-C` et la vérifie avec `futility` ;
+5. formate `ROOT-C` en **ext4** — pas btrfs : le noyau ChromeOS n'a pas
+   d'initramfs et monte `/` avec son pilote ext4 compilé en dur ;
+6. copie le système en cours (`rsync -aHAX`, sans `/proc`, `/sys`, `/dev`,
+   `/run`, ni les montages externes) ;
+7. écrit un `fstab` adressant `/` par **PARTUUID**, installe
+   `omarchy-cmed-boot-good` et enregistre `internal-disk` ;
+8. met `KERN-C` au-dessus de tous les autres emplacements, **avec un seul essai
+   et non marqué réussi** (`cgpt add -S 0 -T 1 -P …`).
+
+Le point 8 est le cœur du filet de sécurité. Un noyau ChromeOS a trois
 attributs : priorité, essais, « successful ». Le firmware démarre la priorité la
-plus haute ; si le noyau ne se marque pas réussi avant la fin de ses essais, le
-firmware passe au suivant. `KERN-C` est donc écrit avec **un seul essai** : si
-le clone ne démarre pas, la machine revient à ChromeOS toute seule, et il suffit
-de redémarrer. C'est `omarchy-cmed-boot-good` qui marque `KERN-C` réussi — mais
-seulement une fois Omarchy réellement démarré (il vérifie que `/` est bien sur
-`ROOT-C`).
-
-L'unité `omarchy-cmed-boot-good` est ce qui rend ça stable : le firmware
-ChromeOS retire des « essais » à un noyau qui ne se déclare pas réussi, puis
-retombe sur ChromeOS. Le service marque `KERN-C` réussi une fois le système
-réellement démarré.
+plus haute ; si le noyau ne se marque pas réussi avant la fin de ses essais, il
+passe au suivant. `KERN-C` est donc écrit avec **un seul essai** : si le clone ne
+démarre pas, la machine revient à ChromeOS toute seule (ou, si ChromeOS a été
+effacé, redémarre sur le même noyau et laisse la clé faire le sauvetage). C'est
+`omarchy-cmed-boot-good` qui marque `KERN-C` réussi, et seulement une fois
+Omarchy réellement démarré (il vérifie que `/` est bien sur `ROOT-C`).
 
 ## Utilisation
 
 ```sh
 # sur la clé, dans un terminal du bureau Omarchy
-cmed-install-emmc                  # le plan, sans rien écrire
-sudo cmed-install-emmc --copy      # le faire (deux confirmations)
+cmed-install-emmc                          # le plan, sans rien écrire
+sudo cmed-install-emmc --copy              # garder ChromeOS, écrire dans C
+sudo cmed-install-emmc --erase-chromeos --copy   # ChromeOS effacé, tout le disque
 ```
 
 Options utiles : `--device /dev/mmcblk0` si la détection échoue,
-`--firstboot <utilisateur>` pour choisir qui se connecte,
-`--wipe-state` pour effacer aussi les données ChromeOS, `--force` pour taire
-l'avertissement « ce disque démarre encore ChromeOS ».
+`--firstboot <utilisateur>` pour choisir qui se connecte, `--wipe-state` (sans
+objet avec `--erase-chromeos`), `--force` pour taire l'avertissement « ce disque
+démarre encore ChromeOS ».
 
-Durée : 10 à 15 minutes pour ~12 Gio. Tout ce qui précède la copie est
-réversible ; à partir du `mkfs` de `ROOT-C`, le contenu de `ROOT-C` est perdu
-(rien d'autre).
+Durée : 10 à 15 minutes pour ~12 Gio.
 
 ## La question de l'espace
 
-Sur un disque d'origine, `ROOT-C` fait **0 secteur** : il n'y a pas de place
-tant que `STATE` n'a pas été réduit. Le port Lenovo a fait exactement cette
-découpe, et elle est décrite ici pour que vous puissiez la reproduire — mais
-`cmed-install-emmc` refuse de la faire lui-même et s'arrête en donnant les
-chiffres. Ordre des opérations, sur la même puce :
+Sur un disque d'origine, `KERN-C` et `ROOT-C` font **0 secteur** : ChromeOS
+réserve les numéros, pas l'espace. Deux issues :
 
-1. Sauvegarder les deux copies du GPT (`sgdisk --backup` ou `dd` des 34 premiers
-   et derniers secteurs) et `cgpt show` avant tout.
-2. Réduire `STATE` à 8 Gio (il faut d'abord réduire le système de fichiers
-   `STATE`, puis la partition).
-3. Créer `KERN-C` (64 Mio, type noyau ChromeOS) et `ROOT-C` (le reste, type
-   données Linux) juste après, alignés sur 1 Mio.
-4. Remettre les drapeaux de noyau en état, puis relancer `cmed-install-emmc`.
+- **`--erase-chromeos`** : la table est reconstruite et `ROOT-C` prend tout le
+  disque. C'est la réponse à « je veux Omarchy sur le disque, pas ChromeOS ».
+  La contrepartie est réelle : plus de ChromeOS, donc plus de démarrage de
+  secours intégré, et le retour se fait par l'image de récupération officielle.
+- **Sans option** : il n'y a pas de place. Le script s'arrête en donnant les
+  chiffres. Le port Lenovo a obtenu cette place en réduisant `STATE` à 8 Gio ;
+  cette découpe reste une opération manuelle sur la table, décrite dans
+  l'historique du dépôt, et elle n'est plus nécessaire si vous prenez
+  `--erase-chromeos`.
 
-C'est une opération de table de partitions : si elle est fausse, l'image de
-récupération ChromeOS reste la seule voie. Ne la lancez pas sans sauvegarde, et
-demandez-moi de l'écrire si vous voulez un script pour cette étape : je ne l'ai
-pas fait parce qu'elle peut rendre la machine inutilisable sans la clé.
+Le script refuse aussi une reconstruction qui ne gagnerait pas d'espace, et il
+refuse `sgdisk` absent (paquet `gptfdisk`, installé sur la clé).
 
 ## Retour en arrière
 
-- **Depuis Omarchy** : `sudo omarchy-cmed chromeos`, puis redémarrer. La
-  commande abaisse `KERN-C` (priorité 0, sans essai) ; le firmware démarre
-  alors `KERN-A`/`KERN-B`, c'est-à-dire ChromeOS. Omarchy reste sur le disque :
-  relancer `cmed-install-emmc --copy` depuis la clé le remet en tête.
-  > **Attention** : l'écran développeur de ChromeOS **n'offre pas** de choix de
-  > noyau. Il n'y a pas de « menu du firmware » où l'on sélectionnerait
-  > ChromeOS ; le firmware démarre la priorité la plus haute et c'est tout.
-  > C'est pour ça que la commande existe.
-- **Le script n'a touché ni à `ROOT-A/B`, ni à `STATE`** (sauf `--wipe-state`,
-  qui n'efface que les 64 premiers Mio de `STATE`).
-- **Récupération complète** : l'image de récupération ChromeOS pour ce modèle,
-  écrite sur une clé depuis un autre ordinateur, réécrit le disque et rend la
-  machine d'origine. C'est la voie officielle, et elle fonctionne encore
-  justement parce que la table de partitions n'a pas été touchée.
+- **Si ChromeOS est encore là** (mode par défaut) : `sudo omarchy-cmed chromeos`,
+  puis redémarrer. La commande abaisse `KERN-C` à la priorité 0 ; le firmware
+  démarre `KERN-A`/`KERN-B`. Elle refuse si `KERN-C` est le seul emplacement
+  amorçable.
+  > L'écran développeur **n'offre pas** de choix de noyau : il n'y a pas de
+  > « menu du firmware » où l'on sélectionnerait ChromeOS.
+- **Si ChromeOS a été effacé** : `omarchy-cmed chromeos` refuse et le dit. Deux
+  voies : l'image de récupération officielle (elle réécrit la table et rend la
+  machine d'origine), ou restaurer la table sauvegardée avec
+  `sudo sgdisk --load-backup=/var/lib/omarchy-cmed/gpt-before.bin /dev/mmcblk0`
+  — mais les partitions restaurées ne contiennent plus ChromeOS, seulement la
+  géométrie : l'image de récupération est la vraie réponse.
 - **La clé reste bootable** en Ctrl+U, avec le même système : c'est le filet de
-  sécurité immédiat.
+  sécurité immédiat, y compris quand ChromeOS n'existe plus.
 
 ## Ce qui est incertain, et qu'il faut vérifier sur la machine
 

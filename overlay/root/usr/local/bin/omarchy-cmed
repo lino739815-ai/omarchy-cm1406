@@ -55,6 +55,8 @@ cmd_status() {
   say "omarchy-cmed status"
   say "  kernel      : $(uname -r)"
   say "  boot order  : $(boot_order_summary)"
+  [[ -e "$STATE_DIR/chromeos-erased" ]] &&
+    say "  ChromeOS    : erased (this disk is Omarchy's alone; recovery image to restore it)"
   if [[ -r /var/lib/omarchy-cmed/internal-disk ]]; then
     say "  running from: internal disk $(cat /var/lib/omarchy-cmed/internal-disk) (cloned $(cat /var/lib/omarchy-cmed/cloned-at 2>/dev/null || echo '?'))"
   else
@@ -147,6 +149,8 @@ cmd_chromeos() {
   local target="${CMED_CHROMEOS_DISK:-$(cat "$STATE_DIR/internal-disk" 2>/dev/null || true)}"
   [[ -n "$target" && -b "$target" ]] ||
     die "This does not look like a system cloned from the stick (/var/lib/omarchy-cmed/internal-disk is missing)."
+  [[ -e "$STATE_DIR/chromeos-erased" ]] &&
+    die "ChromeOS was erased when this disk was set up (--erase-chromeos): there is no ChromeOS left to boot. Bring it back with the official recovery image, or restore the partition table saved at $STATE_DIR/gpt-before.bin with: sgdisk --load-backup=... $target"
   need_root "$@"
   disk="$target"
   command -v cgpt >/dev/null 2>&1 || die "cgpt is missing: it came with the stick's vboot-utils."

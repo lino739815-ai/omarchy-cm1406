@@ -86,14 +86,48 @@ class InternalDiskInstall(unittest.TestCase):
         for forbidden in ("mkfs", "dd if=", "cgpt add"):
             self.assertNotIn(forbidden, r.stdout + r.stderr)
 
-    def test_freezes_chromeos_only_by_adding_a_slot(self):
+    def test_never_touches_the_partition_table_by_default(self):
+        """The default path keeps ChromeOS: it only uses the existing C slots.
+
+        Repartitioning is what breaks ChromeOS recovery, so it must be opt-in
+        (--erase-chromeos) and must not leak into the ordinary copy.
+        """
         text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
-        # It must never repartition: no cgpt create/resize/delete, no sgdisk,
-        # no parted, and no formatting of anything but ROOT-C.
+        body = text.split("if ((ERASE_CHROMEOS)); then", 1)
+        self.assertEqual(len(body), 2, "the erase path must be one guarded block")
+        ordinary = body[0]
         for forbidden in ("cgpt create", "cgpt add -s", "cgpt repair", "cgpt delete",
-                          "sgdisk", "parted", "wipefs", "mkfs.ext4 -F /dev/sd", "mkfs.ext4 -F /dev/mmcblk"):
-            self.assertNotIn(forbidden, text, f"internal-disk install must not do {forbidden!r}")
+                          "sgdisk", "parted", "wipefs"):
+            self.assertNotIn(forbidden, ordinary,
+                             f"the default path must not do {forbidden!r}")
+        # and it only ever formats ROOT-C
         self.assertIn('mkfs.ext4 -F -L OMARCHY "$root_c"', text)
+
+    def test_erasing_chromeos_saves_the_table_first(self):
+        """A rebuilt table with no backup is an unrecoverable mistake.
+
+        --erase-chromeos is the one destructive option; it has to leave enough
+        behind to restore the machine, and it has to be as explicit as it is
+        dangerous.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        self.assertIn("--erase-chromeos", text)
+        self.assertIn("sgdisk --backup=", text)
+        self.assertIn("sgdisk --load-backup", text)
+        # the backup is saved before the table is cleared
+        self.assertLess(text.index("sgdisk --backup="), text.index("sgdisk --zap-all"))
+        # it asks for a different word than the ordinary copy
+        self.assertIn('Type ERASE: ', text)
+        # the erase happens BEFORE the copy: two copies of the system would
+        # both be slow and pointless
+        self.assertLess(text.index("sgdisk --zap-all"), text.index("# --- 4. copy the running system"))
+        # the root has to be ext4: the ChromeOS kernel mounts it with no
+        # initramfs, and has no btrfs driver built in
+        self.assertNotIn("mkfs.btrfs", text)
+
+    def test_chromeos_switch_refuses_when_chromeos_is_gone(self):
+        text = (REPO / "overlay/root/usr/local/bin/omarchy-cmed").read_text()
+        self.assertIn("chromeos-erased", text)
 
     def test_boot_good_unit_only_runs_on_the_internal_disk(self):
         unit = (REPO / "overlay/root/etc/systemd/system/omarchy-cmed-boot-good.service").read_text()
@@ -107,7 +141,8 @@ class InternalDiskInstall(unittest.TestCase):
         lib = (REPO / "lib/packages.sh").read_text()
         m = re.search(r"^CMED_EXTRA_PACKAGES=\(([^)]*)\)", lib, re.M)
         self.assertIsNotNone(m)
-        self.assertEqual(set(m.group(1).split()), {"rsync", "e2fsprogs", "vboot-utils"})
+        self.assertEqual(set(m.group(1).split()),
+                         {"rsync", "e2fsprogs", "vboot-utils", "gptfdisk"})
 
 
     def test_new_kernel_slot_has_one_try_so_chromeos_can_take_over(self):
@@ -164,7 +199,7 @@ class InternalDiskInstall(unittest.TestCase):
         """
         text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
         plan = text.index("This will turn $DEV")
-        refusal = text.index("if ((TOO_SMALL)); then\n  die")
+        refusal = text.index("if ((TOO_SMALL && !ERASE_CHROMEOS)); then\n  die")
         self.assertLess(plan, refusal, "the plan must be printed before the refusal")
 
     def test_clone_is_refused_when_it_would_not_fit(self):

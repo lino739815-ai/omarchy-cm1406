@@ -117,10 +117,12 @@ précède reste vrai, avec trois différences :
   jour l'autre).
 - **`omarchy-cmed status`** affiche `internal disk <disque>` : c'est le signe que
   vous êtes sur le clone. Sans cette ligne, vous êtes sur la clé.
-- **ChromeOS est toujours là**, sur les partitions A/B, intact. Il ne démarre
-  plus tout seul (Omarchy passe avant), et l'écran développeur n'offre pas de
-  choix de noyau : pour y retourner, `sudo omarchy-cmed chromeos` puis
-  redémarrer. Il retrouvera son `STATE` dans l'état où il l'a laissé.
+- **ChromeOS n'est plus le système qui démarre.** Deux cas, selon la commande
+  utilisée : soit il est encore sur le disque (intact, mais derrière Omarchy —
+  `sudo omarchy-cmed chromeos` le remet devant), soit il a été effacé avec
+  `--erase-chromeos` et seul le disque de récupération officiel le ramène.
+  L'écran développeur n'offre pas de choix de noyau dans un cas comme dans
+  l'autre.
 
 Mettre à jour l'un ne met pas à jour l'autre : les deux systèmes ont leurs
 propres paquets. Pour rafraîchir le clone après une mise à jour de la clé, il

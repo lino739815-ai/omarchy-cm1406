@@ -133,7 +133,7 @@ cmed_is_skipped() {
 # running system (rsync) and edits the ChromeOS boot order (cgpt). Neither is a
 # dependency of anything Omarchy installs, so the overlay asks for them by name
 # and fails loudly if the repository cannot provide them.
-CMED_EXTRA_PACKAGES=(rsync e2fsprogs vboot-utils)
+CMED_EXTRA_PACKAGES=(rsync e2fsprogs vboot-utils gptfdisk)
 
 # Never install these from the overlay's list: they are what the stick boots
 # with, and replacing them is the one way this overlay could make a working

@@ -71,8 +71,9 @@ if [[ -s "$PLAN.install" ]]; then
 fi
 
 # The stick is also the installer for the internal disk: it needs rsync (copy
-# the running system) and cgpt (ChromeOS boot order). Install them before
-# Omarchy, so a failure names the package rather than being lost in the list.
+# the running system), cgpt (ChromeOS boot order) and sgdisk (--erase-chromeos
+# rebuilds the table). Install them before Omarchy, so a failure names the
+# package rather than being lost in the list.
 if ((CMED_DRY_RUN)); then
   cmed_info "[dry-run] would install the stick's own tools: ${CMED_EXTRA_PACKAGES[*]}"
 else
