@@ -49,7 +49,13 @@ cmed_gpu="${CMED_GPU:-auto}"
 
 kernel="$(uname -r)"
 gpu_note="stock Mesa/Panfrost"
+# Exactly the Exec= of Omarchy's own session entry (default/wayland-sessions/
+# omarchy.desktop), so the session is the one Omarchy's login screen would
+# start, with this machine's environment in front of it.
 start_cmd=(uwsm start -g -1 -e -D Hyprland hyprland.desktop)
+command -v uwsm >/dev/null 2>&1 || { echo "cmed-omarchy-session: uwsm is missing" >&2; exit 1; }
+[[ -x /usr/bin/Hyprland || -x /usr/bin/hyprland ]] ||
+  echo "cmed-omarchy-session: Hyprland is not installed; the session will fail" >&2
 
 case "$kernel" in
   *-cros*|*chromeos*)

@@ -66,6 +66,22 @@ du README. C'est la version à mettre au point, pas une version stable.
 
 ### Corrigé pendant la mise au point de la v0.1.0
 
+- **Les paquets `omarchy` et `omarchy-settings` n'étaient jamais installés.**
+  Les listes de paquets d'Omarchy sont le jeu de la *machine* : les deux
+  paquets qui portent Omarchy n'y figurent pas, une ISO les cuit dans son image.
+  Sans eux la clé aurait eu Hyprland et les dépendances, mais aucune commande
+  `omarchy`, pas de `/usr/share/omarchy`, pas de `/etc/skel` — et toutes les
+  étapes suivantes seraient tombées sur quelque chose qui *paraissait* installé.
+  L'étape 03 les installe maintenant explicitement, puis vérifie que
+  `/usr/bin/omarchy`, `/usr/share/omarchy` et `/etc/skel/.config/hypr` existent
+  vraiment. Un test interdit la régression.
+- **La session utilisait `PAMName=login`** au lieu du service PAM d'Omarchy,
+  `/etc/pam.d/omarchy-login` (fourni par `omarchy-settings`), qui pose
+  `XDG_SESSION_TYPE=wayland` et `XDG_SESSION_DESKTOP` avant `pam_systemd` :
+  sans cela logind enregistre une session `tty` et lit son état d'inactivité sur
+  un VT qui n'existe pas sur ce noyau. C'est aussi le service que greetd
+  utiliserait.
+
 - `02-pacman` utilisait `"${run[@]}"` sans jamais définir `run` : sous
   `set -u`, l'étape aurait échoué à sa première commande. Un `cmed_target_run`
   unique dans `lib/packages.sh` remplace désormais les quatre copies de la

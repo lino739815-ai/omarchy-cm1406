@@ -69,6 +69,28 @@ if [[ -s "$PLAN.install" ]]; then
   cmed_pacman_install "$MNT" "$PLAN.install" "$LOG" || cmed_die "Some packages failed. Rerun with --resume to retry them (already installed ones are skipped)."
 fi
 
+# Omarchy itself. Its package lists are the *machine's* package set; the two
+# packages that carry Omarchy are not in them, because an ISO bakes them into
+# its own image. Without this the stick would have Hyprland and Omarchy's
+# dependencies but no `omarchy` command, no /usr/share/omarchy and no /etc/skel
+# - and every later step here would fail on something that looked installed.
+# omarchy-settings first: omarchy depends on it.
+CHANNEL="${CMED_OMARCHY_CHANNEL:-${CHANNEL:-stable}}"
+cmed_info "Installing Omarchy itself (omarchy-settings, then omarchy)"
+if ((CMED_DRY_RUN)); then
+  cmed_info "[dry-run] would install omarchy-settings and omarchy from the $CHANNEL/aarch64 repository"
+else
+  for pkg in omarchy-settings omarchy; do
+    if "${run[@]}" pacman -Qq -- "$pkg" >/dev/null 2>&1; then
+      cmed_info "  $pkg already installed"
+      continue
+    fi
+    "${run[@]}" pacman -S --needed --noconfirm --noprogressbar "$pkg" >>"$LOG" 2>&1 ||
+      cmed_die "Could not install $pkg from the Omarchy $CHANNEL repository. Log: $LOG"
+    cmed_info "  $pkg installed"
+  done
+fi
+
 # Omarchy's own system setup, the way its ISO runs it in the target chroot.
 # --first-install marks the migrations done for this user and makes the
 # keyring; config/, hardware/ and post-install/ run here and see the real
@@ -93,6 +115,16 @@ if ((rc != 0)); then
 else
   cmed_info "Omarchy's system setup completed"
 fi
+
+# Prove the two packages are Omarchy's, not just something with that name:
+# /usr/share/omarchy and /etc/skel are what step 04 and Omarchy's own first
+# login read, and a wrong repository would produce neither.
+[[ -x "$MNT/usr/bin/omarchy" ]] ||
+  cmed_die "omarchy is not runnable in the stick ($MNT/usr/bin/omarchy missing)."
+[[ -f "$MNT/usr/share/omarchy/bin/omarchy-provision-first-run" ]] ||
+  cmed_die "Omarchy's own tree is missing /usr/share/omarchy (omarchy-settings did not install)."
+[[ -d "$MNT/etc/skel/.config/hypr" ]] ||
+  cmed_die "Omarchy's /etc/skel was not installed; the user would start with no desktop configuration."
 
 # omarchy apply system ends by rendering Omarchy's own channel template over
 # pacman.conf (install/post-install/pacman.sh -> omarchy-apply-pacman), which

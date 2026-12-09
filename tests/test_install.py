@@ -194,6 +194,29 @@ class ReleaseConsistency(unittest.TestCase):
         self.assertIsNotNone(m2, "HOLD_PKGS is not defined in omarchy-cmed")
         self.assertEqual(set(m2.group(1).split()), lib_list)
 
+    def test_omarchy_packages_are_installed_explicitly(self):
+        # Omarchy's own lists are the machine's package set; they do NOT name
+        # the `omarchy` / `omarchy-settings` packages (an ISO bakes those into
+        # its image). Step 03 has to install them or the stick ends up with
+        # Hyprland and no Omarchy.
+        for f in REPO.glob("install/lists/*.packages"):
+            names = {l.split("#")[0].strip() for l in f.read_text().splitlines()}
+            self.assertNotIn("omarchy", names, f"{f.name} unexpectedly names the omarchy package")
+        step = (REPO / "install/overlay/steps/03-packages.sh").read_text()
+        self.assertIn("for pkg in omarchy-settings omarchy", step)
+        # and it must fail loudly rather than skip on a repository mismatch
+        self.assertIn("Could not install $pkg", step)
+
+    def test_session_starts_by_itself(self):
+        unit = (REPO / "overlay/root/etc/systemd/system/omarchy-desktop@.service").read_text()
+        self.assertRegex(unit, r"(?m)^WantedBy=multi-user.target$")
+        self.assertRegex(unit, r"(?m)^Restart=always$")
+        # Omarchy's PAM service, which records the session type before
+        # pam_systemd; plain `login` would register a tty session.
+        self.assertIn("PAMName=omarchy-login", unit)
+        step = (REPO / "install/overlay/steps/06-session.sh").read_text()
+        self.assertIn("omarchy-desktop@$U.service", step)   # enabled for the user
+
     def test_pacman_templates_cover_every_channel(self):
         # Omarchy's own aarch64 templates, for all three channels: the channel
         # is a setting, and a missing one makes the overlay refuse a channel
