@@ -66,7 +66,19 @@ cmed_info "$(wc -l <"$PLAN.install") packages to install; $(grep -c '^have:' "$P
 rm -f "$PLAN.all"
 
 if [[ -s "$PLAN.install" ]]; then
-  cmed_pacman_install "$MNT" "$PLAN.install" "$LOG" || cmed_die "Some packages failed. Rerun with --resume to retry them (already installed ones are skipped)."
+  cmed_pacman_install "$MNT" "$PLAN.install" "$LOG" 1 ||
+    cmed_die "Some packages failed. Rerun with --resume to retry them (already installed ones are skipped)."
+fi
+
+# The stick is also the installer for the internal disk: it needs rsync (copy
+# the running system) and cgpt (ChromeOS boot order). Install them before
+# Omarchy, so a failure names the package rather than being lost in the list.
+if ((CMED_DRY_RUN)); then
+  cmed_info "[dry-run] would install the stick's own tools: ${CMED_EXTRA_PACKAGES[*]}"
+else
+  cmed_pacman_install "$MNT" <(printf '%s\n' "${CMED_EXTRA_PACKAGES[@]}") "$LOG" 1 \
+    "Installing the stick's own tools (${CMED_EXTRA_PACKAGES[*]})" ||
+    cmed_warn "Some of the stick's own tools failed to install; cmed-install-emmc will refuse until they exist."
 fi
 
 # Omarchy itself. Its package lists are the *machine's* package set; the two

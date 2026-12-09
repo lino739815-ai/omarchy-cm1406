@@ -61,6 +61,55 @@ class InstallArgs(unittest.TestCase):
         self.assertIn("sudo bash install.sh", r.stderr)
 
 
+class InternalDiskInstall(unittest.TestCase):
+    """cmed-install-emmc is the one script that writes to the internal disk:
+    its refusals matter more than its happy path."""
+
+    def test_is_shipped_and_installed(self):
+        self.assertTrue((REPO / "overlay/root/usr/local/bin/cmed-install-emmc").is_file())
+        self.assertIn("cmed-install-emmc", (REPO / "install/overlay/steps/06-session.sh").read_text())
+
+    def test_help_is_free(self):
+        r = subprocess.run(["bash", str(REPO / "overlay/root/usr/local/bin/cmed-install-emmc"), "--help"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--copy", r.stdout)
+        self.assertIn("--wipe-state", r.stdout)
+
+    def test_writes_nothing_without_copy(self):
+        # Without --copy it must stop before any device is touched, even when
+        # it cannot tell what the internal disk is.
+        r = subprocess.run(["bash", str(REPO / "overlay/root/usr/local/bin/cmed-install-emmc")],
+                           capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("[-]", r.stderr)
+        for forbidden in ("mkfs", "dd if=", "cgpt add"):
+            self.assertNotIn(forbidden, r.stdout + r.stderr)
+
+    def test_freezes_chromeos_only_by_adding_a_slot(self):
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        # It must never repartition: no cgpt create/resize/delete, no sgdisk,
+        # no parted, and no formatting of anything but ROOT-C.
+        for forbidden in ("cgpt create", "cgpt add -s", "cgpt repair", "cgpt delete",
+                          "sgdisk", "parted", "wipefs", "mkfs.ext4 -F /dev/sd", "mkfs.ext4 -F /dev/mmcblk"):
+            self.assertNotIn(forbidden, text, f"internal-disk install must not do {forbidden!r}")
+        self.assertIn('mkfs.ext4 -F -L OMARCHY "$root_c"', text)
+
+    def test_boot_good_unit_only_runs_on_the_internal_disk(self):
+        unit = (REPO / "overlay/root/etc/systemd/system/omarchy-cmed-boot-good.service").read_text()
+        self.assertIn("ConditionPathExists=/var/lib/omarchy-cmed/internal-disk", unit)
+        script = (REPO / "overlay/root/usr/local/libexec/omarchy-cmed/boot-good").read_text()
+        self.assertIn("internal-disk", script)
+        # a stick that inherited the file must not touch the boot order
+        self.assertIn('[[ "/dev/${root_disk:-}" == "$disk" ]] || exit 0', script)
+
+    def test_stick_ships_the_tools_the_clone_needs(self):
+        lib = (REPO / "lib/packages.sh").read_text()
+        m = re.search(r"^CMED_EXTRA_PACKAGES=\(([^)]*)\)", lib, re.M)
+        self.assertIsNotNone(m)
+        self.assertEqual(set(m.group(1).split()), {"rsync", "e2fsprogs", "vboot-utils"})
+
+
 class PacmanHold(unittest.TestCase):
     """cmed_write_pacman_hold is the one thing that must survive Omarchy
     rewriting pacman.conf, so it is exercised against real files."""

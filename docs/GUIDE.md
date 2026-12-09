@@ -107,6 +107,24 @@ vérifier la partie bas niveau si un périphérique manque entièrement.
 - **Écran externe** : non pris en charge par ce noyau sur cette carte (pas de
   sortie DisplayPort active dans `chromeos-6.6`).
 
+## Vivre depuis le disque interne
+
+Si vous avez cloné la clé sur le disque interne (`docs/INTERNE.md`), tout ce qui
+précède reste vrai, avec trois différences :
+
+- **La clé n'est plus nécessaire pour démarrer**, mais elle reste votre système
+  de secours : gardez-la à jour (`omarchy-cmed update` sur l'un ne met pas à
+  jour l'autre).
+- **`omarchy-cmed status`** affiche `internal disk <disque>` : c'est le signe que
+  vous êtes sur le clone. Sans cette ligne, vous êtes sur la clé.
+- **ChromeOS est toujours là**, sur les partitions A/B : le menu du firmware
+  (écran « OS verification is OFF ») le propose encore. Ne le prenez pas pour un
+  retour en arrière : ChromeOS trouvera son `STATE` dans l'état où il l'a laissé.
+
+Mettre à jour l'un ne met pas à jour l'autre : les deux systèmes ont leurs
+propres paquets. Pour rafraîchir le clone après une mise à jour de la clé, il
+faut le refaire (`--copy`), ou mettre à jour le disque interne directement.
+
 ## Ce qui reste à Omarchy
 
 Tout le reste : les thèmes (menu `Super + Espace`), le navigateur

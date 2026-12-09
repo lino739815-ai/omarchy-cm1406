@@ -32,6 +32,11 @@ cmd_status() {
   local u; u="$(user_name)"
   say "omarchy-cmed status"
   say "  kernel      : $(uname -r)"
+  if [[ -r /var/lib/omarchy-cmed/internal-disk ]]; then
+    say "  running from: internal disk $(cat /var/lib/omarchy-cmed/internal-disk) (cloned $(cat /var/lib/omarchy-cmed/cloned-at 2>/dev/null || echo '?'))"
+  else
+    say "  running from: the USB stick"
+  fi
   say "  session     : omarchy-desktop@$u.service = $(systemctl is-active "omarchy-desktop@$u.service" 2>/dev/null || echo inactive), $(systemctl is-enabled "omarchy-desktop@$u.service" 2>/dev/null || echo not-enabled)"
   say "  console     : omarchy-console@$u.service = $(systemctl is-active "omarchy-console@$u.service" 2>/dev/null || echo inactive)"
   say "  seatd       : $(systemctl is-active seatd.service 2>/dev/null || echo unknown), SEATD_VTBOUND=$(systemctl show -p Environment --value seatd.service 2>/dev/null | tr ' ' '\n' | sed -n 's/^SEATD_VTBOUND=//p' | tail -1)"

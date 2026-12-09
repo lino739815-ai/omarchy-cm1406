@@ -41,6 +41,9 @@ inst usr/local/bin/omarchy-cmed 755
 inst usr/local/bin/omarchy-cmed-first-boot 755
 inst usr/local/libexec/omarchy-cmed/cmed-cpu-boost 755
 inst usr/local/libexec/omarchy-cmed/console 755
+inst usr/local/libexec/omarchy-cmed/boot-good 755
+inst usr/local/bin/cmed-install-emmc 755
+inst etc/systemd/system/omarchy-cmed-boot-good.service 644
 inst etc/systemd/system/omarchy-desktop@.service 644
 inst etc/systemd/system/omarchy-console@.service 644
 inst etc/systemd/system/seatd.service.d/novt.conf 644

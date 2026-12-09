@@ -48,6 +48,23 @@ du README. C'est la version à mettre au point, pas une version stable.
   d'`install.sh`, cohérence de la release (fichiers installés, unités,
   empreintes, listes), et la règle du jeu aarch64.
 
+### Installation sur le disque interne (nouveau)
+
+- **`cmed-install-emmc`**, livré sur la clé : clone la clé sur le disque interne
+  à la place de ChromeOS, depuis la clé. Même méthode que le port Lenovo sur la
+  même puce : `KERN-C` reçoit l'image noyau de la clé, `ROOT-C` (les ~100 Gio
+  libres d'un disque ChromeOS) reçoit une copie ext4 du système, l'ordre de
+  démarrage est mis à jour. **Aucun repartitionnage** : ChromeOS reste sur le
+  disque, sélectionnable au menu du firmware, et l'image de récupération
+  ChromeOS reste une voie de retour valide.
+- `omarchy-cmed-boot-good.service` : marque `KERN-C` « réussi » une fois le
+  système réellement démarré, sinon le firmware ChromeOS finit par retomber sur
+  ChromeOS. Il ne fait rien quand on tourne depuis la clé.
+- La clé embarque désormais `rsync`, `e2fsprogs` et `vboot-utils` (donc `cgpt`),
+  sans quoi elle ne peut pas se cloner.
+- `docs/INTERNE.md` dit ce qui est certain, ce qui ne l'est pas (le firmware du
+  CM1406 acceptera-t-il `KERN-C` sur son eMMC ?) et comment revenir en arrière.
+
 ### Décisions notables de cette version
 
 - **Pas de fabrication de clé depuis un PC.** Une première tentative

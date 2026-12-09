@@ -104,6 +104,10 @@ check "Omarchy migrations marked done for $U" \
   "rerun step 04"
 check "recovery console present (cage, foot)" "test -x '$MNT/usr/bin/cage' && test -x '$MNT/usr/bin/foot'" \
   "install cage and foot, or accept no on-screen recovery"
+check "eMMC installer present (cmed-install-emmc)" "test -x '$MNT/usr/local/bin/cmed-install-emmc'" \
+  "rerun step 06; without it the stick cannot be cloned to the internal disk"
+check "boot-good unit present (internal disk boot order)" "test -f '$MNT/etc/systemd/system/omarchy-cmed-boot-good.service'" \
+  "rerun step 06"
 check "stock kernel kept on the stick" "test -s '$MNT/var/lib/omarchy-cmed/stock-kernel.bin'" \
   "rerun step 05; without it a bad boot must be recovered from a PC"
 

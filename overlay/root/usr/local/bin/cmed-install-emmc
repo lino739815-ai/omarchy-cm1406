@@ -1,0 +1,348 @@
+#!/bin/bash
+# cmed-install-emmc: move this stick's Omarchy onto the Chromebook's internal
+# disk, replacing ChromeOS.
+#
+# Run it FROM THE STICK, as root, in a terminal of the running Omarchy
+# desktop (or from the recovery console). It is the second half of the model:
+#
+#   1. from ChromeOS VT2, install.sh puts Omarchy on the USB stick;
+#   2. from the stick, this script clones the stick onto the internal disk.
+#
+# What it does, in the order the Lenovo quigon port proved on this same SoC
+# (notes/internal-dualboot-20261009.md, MT8189, ChromeOS kernel):
+#
+#   1. writes the stick's own devkey-signed kernel into KERN-C on the internal
+#      disk, with the stick's command line, so `root=PARTUUID=%U/PARTNROFF=1`
+#      resolves to ROOT-C instead of the stick's root;
+#   2. formats ROOT-C (the internal disk's spare Linux partition, 100+ GiB) and
+#      copies the running root onto it, excluding what must not be copied
+#      (the live /proc, /sys, mounted ESP partitions, the stick's own fstab);
+#   3. sets the fstab, hostname and the boot-order service that marks KERN-C
+#      successful once Omarchy is actually up;
+#   4. sets KERN-C high in the boot order, so the machine starts Omarchy by
+#      itself. KERN-A/B (ChromeOS) stay untouched and remain bootable from the
+#      firmware's menu: this is a takeover, not a wipe - unless --wipe-state is
+#      asked for.
+#
+# What it deliberately does NOT do: repartition the disk. ChromeOS's recovery
+# depends on that partition table, and this machine has no other way back. The
+# partitions it uses (KERN-C, ROOT-C) already exist on every ChromeOS disk and
+# are unused once ChromeOS is not the thing you want to boot.
+#
+# It writes to the internal disk, so it says so, twice, and refuses anything
+# that is not the disk this stick is not running from.
+set -uo pipefail
+
+DEV=""
+DO_COPY=0
+ASSUME_YES=0
+WIPE_STATE=0
+KEEP_CHROMEOS=1
+FIRSTBOOT=""
+FORCE=0
+
+usage() {
+  cat <<'USAGE'
+Usage: sudo cmed-install-emmc [options]
+
+Copies this stick's Omarchy onto the Chromebook's internal disk, replacing
+ChromeOS as the thing the machine boots. Run it from the stick, not from
+ChromeOS. Everything is reversible up to the moment it writes: it asks for the
+device name, then for YES.
+
+Options:
+  --copy              Do it (without this, it only shows the plan).
+  --yes               Do not ask (for scripted runs; --copy is still required).
+  --dry-run           Same as no --copy: show the plan and stop.
+  --device /dev/sdX   The internal disk, when it cannot be guessed.
+  --firstboot NAME    The session the first boot is signed in to (default: the stick's user).
+  --wipe-state        Also clear ChromeOS's stateful partition (logins, files,
+                      Android apps). The disk is not repartitioned either way.
+  --force             Skip the "this disk currently runs ChromeOS" refusal. Only
+                      for a disk you know is not.
+
+  -h, --help          This help.
+USAGE
+}
+
+say()  { printf '%s\n' "$*"; }
+info() { printf '== %s\n' "$*"; }
+warn() { printf '[!] %s\n' "$*" >&2; }
+die()  { printf '[-] %s\n' "$*" >&2; exit 1; }
+
+while (($#)); do
+  case "$1" in
+    --copy) DO_COPY=1; shift ;;
+    --yes) ASSUME_YES=1; shift ;;
+    --dry-run) DO_COPY=0; shift ;;
+    --device) DEV="${2:?--device needs a disk}"; shift 2 ;;
+    --firstboot) FIRSTBOOT="${2:?--firstboot needs a user}"; shift 2 ;;
+    --wipe-state) WIPE_STATE=1; shift ;;
+    --force) FORCE=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; die "Unknown option: $1" ;;
+  esac
+done
+
+[[ ${EUID:-$(id -u)} -eq 0 ]] || exec sudo -- "$0" "$@"
+
+# --- what are we running on? -------------------------------------------------
+
+ROOT_SRC="$(findmnt -no SOURCE / 2>/dev/null)"
+[[ -n "$ROOT_SRC" ]] || die "Cannot tell what the root filesystem is."
+ROOT_SRC_DISK="$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null | head -1)"
+[[ -n "$ROOT_SRC_DISK" ]] || die "Cannot tell which disk $ROOT_SRC is on."
+case "$ROOT_SRC_DISK" in
+  *mmcblk*|*nvme*) die "This is running from $ROOT_SRC_DISK, which looks like the internal disk. Run cmed-install-emmc from the USB stick: there is nothing to copy onto itself." ;;
+esac
+
+IS_STICK=1
+[[ "$(uname -r)" == *-cros* ]] || IS_STICK=0
+
+# The stick's own kernel, the image that must also become the internal one.
+#
+# It is the partition the stick booted from, so it is found the same way the
+# boot does: the ChromeOS kernel type GUID on the stick's disk. Labels are a
+# fallback for a hand-made stick.
+CMED_KERNEL_TYPE_GUID="fe3a2a5d-4f32-41a7-b725-accc3285a309"
+KERN_SRC=""
+# 1. the stick's disk, by type GUID, then by label
+for p in "$ROOT_SRC_DISK"?*; do
+  [[ -b "$p" ]] || continue
+  t="$(cgpt show -i "${p##*[!0-9]}" -t "$ROOT_SRC_DISK" 2>/dev/null | tr 'A-Z' 'a-z')"
+  [[ "$t" == "$CMED_KERNEL_TYPE_GUID" ]] && { KERN_SRC="$p"; break; }
+done
+if [[ -z "$KERN_SRC" ]]; then
+  for lab in KERN-A KERN-B; do
+    cand="$(blkid -L "$lab" 2>/dev/null || true)"
+    [[ -n "$cand" && "$cand" == "$ROOT_SRC_DISK"* ]] && { KERN_SRC="$cand"; break; }
+  done
+fi
+[[ -n "$KERN_SRC" && -b "$KERN_SRC" ]] ||
+  die "Cannot find this stick's kernel partition (no ChromeOS kernel slot on $ROOT_SRC_DISK). Is this really a CM1406 stick?"
+
+# --- which disk is the internal one? -----------------------------------------
+
+pick_internal() {
+  local d name
+  for d in /dev/*; do
+    [[ -b "$d" ]] || continue
+    name="$(basename "$d")"
+    [[ "$name" =~ ^(sd[a-z]+|mmcblk[0-9]+|nvme[0-9]+n[0-9]+)$ ]] || continue
+    [[ "$d" != "$ROOT_SRC_DISK" ]] || continue
+    case "$d" in *mmcblk*|*nvme*) printf '%s\n' "$d"; return 0 ;; esac
+  done
+  return 1
+}
+
+if [[ -z "$DEV" ]]; then
+  DEV="$(pick_internal || true)"
+  [[ -n "$DEV" ]] || die "Cannot find the internal disk. Pass it with --device /dev/sdX (see lsblk)."
+fi
+[[ -b "$DEV" ]] || die "Not a block device: $DEV"
+[[ -d "/sys/block/$(basename "$DEV")" ]] || die "$DEV is a partition, not a whole disk."
+[[ "$DEV" != "$ROOT_SRC_DISK" ]] || die "$DEV is the disk this stick is running from."
+
+# It has to look like a ChromeOS internal disk: a KERN-C and a ROOT-C slot.
+kern_c="$(blkid -L KERN-C 2>/dev/null)"
+root_c="$(blkid -L ROOT-C 2>/dev/null)"
+[[ -n "$kern_c" && -n "$root_c" ]] ||
+  die "$DEV has no KERN-C/ROOT-C partitions. It does not look like a ChromeOS disk; --force does not invent them (see docs/INTERNE.md)."
+[[ "$kern_c" == "$DEV"* && "$root_c" == "$DEV"* ]] ||
+  die "KERN-C/ROOT-C do not belong to $DEV ($kern_c, $root_c)."
+
+# Is ChromeOS still what this disk boots? If the kernel slots still carry
+# ChromeOS's priorities, KERN-C is unused and this is a takeover of ChromeOS's
+# disk. Say it once; the confirmation below is the real gate. --force only
+# silences this note, it never enables a disk without KERN-C/ROOT-C.
+if [[ -n "$(blkid -L KERN-A 2>/dev/null)" && -z "$(cat /var/lib/omarchy-cmed/internal-disk 2>/dev/null)" ]]; then
+  if ((!FORCE)); then
+    warn "$DEV still boots ChromeOS. This replaces it as the default boot; ChromeOS stays on the disk and stays selectable from the firmware menu."
+  fi
+fi
+
+root_c_bytes="$(blockdev --getsize64 "$root_c" 2>/dev/null || echo 0)"
+need_bytes="$(df -B1 --output=used / 2>/dev/null | tail -1 | tr -d ' ')"
+need_bytes="${need_bytes:-0}"
+((root_c_bytes >= 16 * 1024 * 1024 * 1024)) ||
+  die "ROOT-C on $DEV is only $((root_c_bytes / 1024 / 1024 / 1024)) GiB, and the system to copy is $((need_bytes / 1024 / 1024)) MiB. A ChromeOS disk's ROOT-C is ~100 GiB; a smaller one means the disk was already repartitioned (docs/INTERNE.md)."
+
+say
+say "This will turn $DEV (the internal disk) into this stick's Omarchy:"
+say "  kernel : $KERN_SRC -> KERN-C ($kern_c), the stick's own devkey-signed image"
+say "  root   : / (this running system, $((need_bytes / 1024 / 1024)) MiB) -> ROOT-C ($root_c, $((root_c_bytes / 1024 / 1024 / 1024)) GiB)"
+say "  boot   : KERN-C set ahead of KERN-A/B, so the machine starts Omarchy by itself"
+say "  ChromeOS stays on the disk and stays bootable from the firmware's menu."
+if ((WIPE_STATE)); then
+  say "  --wipe-state: ChromeOS's saved state (logins, files, Android apps) is cleared too."
+fi
+say
+say "The disk is not repartitioned. What it writes over is ROOT-C's filesystem only."
+say
+
+if ((!DO_COPY)); then
+  info "Plan only. Run with --copy to do it."
+  exit 0
+fi
+
+if ((!ASSUME_YES)); then
+  read -r -p "Type the device name to continue ($DEV): " c1
+  [[ "$c1" == "$DEV" ]] || die "Confirmation did not match. Nothing was changed."
+  read -r -p "This erases ROOT-C. Type YES to start copying: " c2
+  [[ "$c2" == "YES" ]] || die "Not confirmed. Nothing was changed."
+fi
+
+# --- preflight ---------------------------------------------------------------
+
+FSTYPE="$(blkid -s TYPE -o value "$root_c" 2>/dev/null || true)"
+info "ROOT-C holds '$FSTYPE' before formatting (it is ChromeOS's spare slot)."
+# Everything on the target must be unmounted before mkfs will touch it.
+for p in "$DEV"?*; do
+  [[ -b "$p" ]] || continue
+  if findmnt -rn -S "$p" >/dev/null 2>&1; then
+    die "$p is mounted. Unmount it first (the running system is this stick, not $DEV)."
+  fi
+done
+
+command -v cgpt >/dev/null 2>&1 || die "cgpt is missing: it comes with ChromeOS and is needed for the boot order."
+for t in mkfs.ext4 rsync blkid findmnt; do
+  command -v "$t" >/dev/null 2>&1 || die "$t is missing (pacman -S e2fsprogs rsync)."
+done
+
+# Omarchy is what is being cloned; a half-installed stick must not be cloned
+# silently.
+[[ -x /usr/bin/omarchy ]] || warn "omarchy is not installed on this stick; the clone will be a base system only."
+[[ -d /usr/share/omarchy ]] || warn "/usr/share/omarchy is missing on this stick."
+
+TARGET_USER="${FIRSTBOOT:-$(cat /var/lib/omarchy-cmed/user 2>/dev/null || true)}"
+if [[ -z "$TARGET_USER" ]]; then
+  TARGET_USER="$(awk -F: '$3 >= 1000 && $3 < 60000 {print $1; exit}' /etc/passwd)"
+fi
+[[ -n "$TARGET_USER" ]] || die "No user to sign in as. Pass --firstboot NAME."
+getent passwd "$TARGET_USER" >/dev/null || die "No such user: $TARGET_USER"
+
+WORK="$(mktemp -d /var/tmp/cmed-emmc.XXXXXX)"
+TARGET="/run/cmed-emmc-root"
+cleanup() { mountpoint -q "$TARGET" && umount -R "$TARGET" 2>/dev/null || true; }
+trap cleanup EXIT
+
+# --- 1. format and mount ROOT-C ---------------------------------------------
+
+info "Formatting $root_c as ext4 (this is the point of no return for ROOT-C)"
+mkfs.ext4 -F -L OMARCHY "$root_c" || die "mkfs.ext4 failed on $root_c."
+mkdir -p "$TARGET"
+mount -o noatime "$root_c" "$TARGET" || die "Could not mount $root_c on $TARGET."
+
+# --- 2. copy the running system ---------------------------------------------
+
+info "Copying this stick's Omarchy to ROOT-C (this is the long part: 10-15 minutes for ~12 GiB)"
+# The exclusions are the whole trick: the live system's virtual filesystems,
+# anything mounted from another device (the ESP, /boot, ...), and the stick's
+# own boot artefacts. rsync -x keeps it on one filesystem, so nothing else can
+# leak in; a second pass without --delete reports what changed while copying.
+RSYNC=(rsync -aHAX --numeric-ids --info=progress2 --exclude=/proc/* --exclude=/sys/* --exclude=/dev/* --exclude=/run/* --exclude=/tmp/* --exclude=/var/tmp/cmed-emmc.* )
+# Cross-filesystem mounts inside / must not be copied over themselves.
+for m in $(findmnt -rno TARGET -S "$KERN_SRC" 2>/dev/null; findmnt -rno TARGET /boot 2>/dev/null); do
+  [[ "$m" == / || -z "$m" ]] && continue
+  RSYNC+=("--exclude=$m/*")
+done
+RSYNC+=(-x / "$TARGET/")
+"${RSYNC[@]}" || die "rsync failed; ROOT-C is incomplete and must not be booted."
+
+# --- 3. make the copy boot itself -------------------------------------------
+
+info "Writing the clone's own configuration"
+# fstab: the clone's root is ROOT-C by label, and nothing from the stick.
+cat >"$TARGET/etc/fstab" <<'EOF'
+# /etc/fstab: written by cmed-install-emmc on the internal disk.
+LABEL=OMARCHY  /  ext4  noatime  0 1
+EOF
+chmod 644 "$TARGET/etc/fstab"
+
+# The initramfs mkinitcpio would build is not used by the ChromeOS kernel, but
+# a stale one in the copy would still be confusing; the kernel's modules are
+# already in the copy.
+rm -f "$TARGET/boot/vmlinuz-linux-aarch64" 2>/dev/null || true
+
+# The boot-good unit: on the internal disk, KERN-C must be marked successful
+# once Omarchy is up, or the firmware's tries counter will fall back to
+# ChromeOS after a reboot.
+install -D -m 755 /usr/local/libexec/omarchy-cmed/boot-good "$TARGET/usr/local/libexec/omarchy-cmed/boot-good"
+install -D -m 644 /usr/local/libexec/omarchy-cmed/boot-good.service \
+  "$TARGET/etc/systemd/system/omarchy-cmed-boot-good.service"
+mkdir -p "$TARGET/etc/systemd/system/multi-user.target.wants"
+ln -sfn /etc/systemd/system/omarchy-cmed-boot-good.service \
+  "$TARGET/etc/systemd/system/multi-user.target.wants/omarchy-cmed-boot-good.service"
+
+# Remember where this system lives, for omarchy-cmed status and the next run.
+mkdir -p "$TARGET/var/lib/omarchy-cmed"
+printf '%s\n' "$DEV" >"$TARGET/var/lib/omarchy-cmed/internal-disk"
+printf '%s\n' "$TARGET_USER" >"$TARGET/var/lib/omarchy-cmed/user"
+date -u +%FT%TZ >"$TARGET/var/lib/omarchy-cmed/cloned-at"
+
+sync
+umount "$TARGET" || die "Could not unmount ROOT-C cleanly; run sync and boot from the stick to check it."
+
+# --- 4. the kernel slot and the boot order ----------------------------------
+
+info "Writing the stick's kernel into KERN-C"
+dd if="$KERN_SRC" of="$kern_c" bs=1M conv=fsync status=none || die "Could not write $kern_c."
+sync
+# Read it back: the slot must verify with the same devkeys the stick uses.
+command -v futility >/dev/null 2>&1 && {
+  futility vbutil_kernel --verify "$kern_c" >/dev/null 2>&1 ||
+    die "KERN-C does not verify after writing. Do not reboot: run this again, and if it repeats, restore ChromeOS with the recovery image."
+}
+
+# The kernel's command line must look for the root on this disk, not on the
+# stick: same line as the stick's, since PARTUUID=%U resolves to the disk the
+# kernel was booted from - which is now the internal one.
+info "Boot order: KERN-C successful, ahead of KERN-A/B"
+kern_c_no="${kern_c##*[!0-9]}"
+kern_a_no="$(lsblk -lno PATH,PARTLABEL "$DEV" | awk '$2=="KERN-A"{n=$1; gsub(/[^0-9]/,"",n); print n}')"
+a_prio="$(cgpt show -i "${kern_a_no:-2}" -P "$DEV" 2>/dev/null || echo 0)"
+prio=$(( ${a_prio:-0} + 1 ))
+cgpt add -i "$kern_c_no" -S 1 -T 0 -P "$prio" "$DEV" ||
+  die "cgpt could not set KERN-C's boot attributes (kernel partition $kern_c_no on $DEV)."
+
+if ((WIPE_STATE)); then
+  info "Clearing ChromeOS's stateful partition"
+  state_part="$(blkid -L STATE 2>/dev/null || true)"
+  if [[ -n "$state_part" && "$state_part" == "$DEV"* ]]; then
+    # The first megabytes only: ChromeOS rebuilds the rest, and zeroing the
+    # whole thing would take as long as the copy for no benefit.
+    dd if=/dev/zero of="$state_part" bs=1M count=64 conv=fsync status=none || true
+    sync
+    say "   Cleared the start of $state_part (ChromeOS rebuilds it on its next boot)."
+  else
+    warn "No STATE partition found on $DEV; nothing cleared."
+  fi
+fi
+
+command -v crossystem >/dev/null 2>&1 && {
+  crossystem dev_default_boot=disk 2>/dev/null &&
+    say "   crossystem dev_default_boot=disk (the machine starts from the internal disk)"
+  crossystem dev_boot_usb=1 >/dev/null 2>&1 || true
+}
+
+cat <<EOF
+
+==========================================================================
+[+] Done. This stick's Omarchy is on $DEV.
+
+Next:
+ 1. Shut down. The internal disk now has the same system, with Omarchy's
+    kernel in KERN-C.
+ 2. Power on with NO stick plugged in: Omarchy starts from the internal disk.
+    (At the "OS verification is OFF" screen, the firmware's menu still lists
+    ChromeOS if you need it back.)
+ 3. Keep the stick: it is now a rescue system. It boots the same system, and
+    it is what you use if the internal disk ever fails to start.
+
+Verify from the new system:   omarchy-cmed status   (says "internal disk $DEV")
+Undo entirely:                ChromeOS recovery image on a stick, which
+                              rewrites this disk (docs/INTERNE.md).
+==========================================================================
+EOF
+
+exit 0

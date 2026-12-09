@@ -129,6 +129,12 @@ cmed_is_skipped() {
   return 1
 }
 
+# Tools the stick needs beyond Omarchy's own set: cmed-install-emmc copies the
+# running system (rsync) and edits the ChromeOS boot order (cgpt). Neither is a
+# dependency of anything Omarchy installs, so the overlay asks for them by name
+# and fails loudly if the repository cannot provide them.
+CMED_EXTRA_PACKAGES=(rsync e2fsprogs vboot-utils)
+
 # Never install these from the overlay's list: they are what the stick boots
 # with, and replacing them is the one way this overlay could make a working
 # stick stop booting. The set is CMED_HOLD_PKGS and nothing else: systemd and
@@ -171,17 +177,27 @@ cmed_plan_packages() {
 # Install a list of packages in one transaction, with a per-package retry when
 # the bulk transaction fails: one broken dependency must not cost the whole
 # Omarchy setup.
-# cmed_pacman_install ROOT LISTFILE LOGFILE
+#
+# cmed_pacman_install ROOT LISTFILE LOGFILE [APPEND] [LOG_LINE]
+#   LISTFILE  a file, or a process substitution (both are read once)
+#   APPEND    1 to append to LOGFILE instead of truncating it (several calls
+#            share one log)
+#   LOG_LINE what to say; default is the package count
 cmed_pacman_install() {
-  local root="$1" listfile="$2" logfile="$3" run rc=0 pkg
+  local root="$1" listfile="$2" logfile="$3" append="${4:-0}" line="${5:-}" run rc=0 pkg
   local -a failed=() pkgs=()
   cmed_target_run "$root"
   mapfile -t pkgs <"$listfile"
   ((${#pkgs[@]})) || return 0
-  cmed_info "Installing ${#pkgs[@]} packages (log: $logfile)"
+  cmed_info "${line:-Installing ${#pkgs[@]} packages} (log: $logfile)"
   if [[ "$CMED_DRY_RUN" == 1 ]]; then
     printf '[dry-run] %s pacman -S --needed %s ...\n' "${run[*]}" "${pkgs[0]}"
     return 0
+  fi
+  if ((append)); then
+    : >>"$logfile"
+  else
+    : >"$logfile"
   fi
   if ! "${run[@]}" pacman -S --needed --noconfirm --noprogressbar "${pkgs[@]}" >"$logfile" 2>&1; then
     rc=1
