@@ -110,7 +110,26 @@ lentement. Pour l'installer depuis une clé démarrée :
 bash ~/install-hyprland.sh --gpu-only --no-autostart
 ```
 
-## 6. Tout annuler, garder ChromeOS
+## 6. Le disque interne ne démarre plus (après cmed-install-emmc)
+
+La clé reste un système complet : branchez-la, **Ctrl+U**, vous êtes dans le
+même Omarchy. De là, tout est réparable :
+
+```sh
+omarchy-cmed status            # "internal disk" apparaît si un clone a été fait
+sudo cmed-install-emmc         # le plan ; --copy refait la copie sur ROOT-C
+```
+
+Si le firmware ne propose même plus le disque interne, c'est qu'il est retombé
+sur ChromeOS : au menu de l'écran développeur, choisissez le noyau de la clé,
+puis relancez `cmed-install-emmc --copy` — c'est l'unité
+`omarchy-cmed-boot-good` qui manquait, ou `cgpt` n'a pas pu écrire l'ordre de
+démarrage. Pour rendre la machine entièrement d'origine, l'image de récupération
+ChromeOS sur une clé réécrit le disque (la table de partitions n'a pas été
+touchée, c'est ce qui rend cette voie possible) : voir
+[`INTERNE.md`](INTERNE.md).
+
+## 7. Tout annuler, garder ChromeOS
 
 Rien de ce que fait l'overlay ne touche le disque de ChromeOS. Pour revenir à un
 Chromebook normal : éteignez, débranchez la clé, allumez.
@@ -126,7 +145,7 @@ sudo umount /mnt/o
 
 Redémarrez la clé : le premier démarrage de l'installeur de base se rejoue.
 
-## 7. Où sont les traces
+## 8. Où sont les traces
 
 | Fichier | Contenu |
 |---|---|

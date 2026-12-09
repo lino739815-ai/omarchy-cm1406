@@ -37,7 +37,8 @@ Expérimental, et honnête à ce sujet :
 | Session Omarchy (`uwsm` + Hyprland) | via `omarchy-desktop@<utilisateur>.service`, schéma quigon du Lenovo |
 | GPU Mali | ce que la clé de base a : le lanceur `hyprland-mali` de tarkin, `libmali` de ChromeOS + shim, sinon llvmpipe |
 | Console de secours (cage + foot) | présente, désactivée par défaut, `omarchy-cmed display console` |
-| Mécanique (syntaxe bash, bibliothèques, disposition de la clé) | testée dans `tests/` (35 tests), sans matériel |
+| Mécanique (syntaxe bash, bibliothèques, disposition de la clé) | testée dans `tests/` (52 tests), sans matériel |
+| Clonage de la clé sur l'eMMC (disque interne, à la place de ChromeOS) | `cmed-install-emmc`, sur la méthode validée du port Lenovo ; même réserve que ci-dessous |
 | **Une installation complète sur un CM1406** | **pas encore consignée dans ce dépôt.** Considérez la première exécution comme une mise au point, et gardez une photo de la disposition de la clé (sortie de `run-overlay.sh --dry-run`) |
 
 Limites connues, héritées du projet de base et de la plateforme : le noyau
@@ -74,6 +75,33 @@ VT2 de ChromeOS.
 
 4. Redémarrez avec la clé branchée, appuyez sur **Ctrl+U** à l'écran
    « OS verification is OFF ». Omarchy démarre.
+
+### Mettre Omarchy sur le disque interne (facultatif)
+
+La clé contient le second outil : elle peut se cloner sur le disque interne, à
+la place de ChromeOS, pour démarrer sans clé.
+
+```sh
+# depuis la clé, dans un terminal du bureau
+cmed-install-emmc                              # le plan, sans rien écrire
+sudo cmed-install-emmc --copy                  # garder ChromeOS, écrire dans C
+sudo cmed-install-emmc --erase-chromeos --copy # ChromeOS effacé, tout le disque
+```
+
+Deux modes, un choix de fond :
+
+- **sans option**, ChromeOS reste sur le disque (ses emplacements A/B et `STATE`
+  ne sont pas touchés) et ne démarre simplement plus ; `sudo omarchy-cmed
+  chromeos` le remet devant. Sur un disque d'origine, `ROOT-C` fait 0 secteur :
+  le script s'arrête et donne les chiffres.
+- **`--erase-chromeos`**, la table de partitions est reconstruite (sauvegardée
+  avant), `ROOT-C` prend tout le disque et **ChromeOS disparaît**. C'est ce
+  qu'il faut pour qu'Omarchy ait réellement le disque. Le retour se fait par
+  l'image de récupération officielle.
+
+Le premier démarrage n'a **qu'un essai** : un clone qui ne démarre pas retombe
+sur ChromeOS tout seul, et la clé reste le système de secours. Détails, limites
+et retour en arrière : [`docs/INTERNE.md`](docs/INTERNE.md).
 
 En détail : [`docs/INSTALLATION.md`](docs/INSTALLATION.md). Récupération :
 [`docs/RECUPERATION.md`](docs/RECUPERATION.md). Guide d'usage :
@@ -114,6 +142,8 @@ omarchy-cmed display desktop     # au prochain démarrage : Omarchy
 omarchy-cmed update              # mise à jour Omarchy + sa configuration système
 omarchy-cmed hold set            # réapplique la retenue du noyau après Omarchy
 omarchy-cmed gpu off             # llvmpipe au lieu du userspace Mali
+
+sudo cmed-install-emmc --erase-chromeos --copy   # ChromeOS effacé, tout le disque
 ```
 
 Les outils de diagnostic de l'installeur de base (`tarkin-diag`,
@@ -134,7 +164,8 @@ versions.env                   épinglages et empreintes de la version
 scripts/build-overlay.sh       l'archive de release (utilisée par les tests et la CI)
 scripts/sync-omarchy-lists.sh  mainteneur : rafraîchit listes + gabarits
 tests/                         syntaxe bash, bibliothèques, disposition, cohérence
-docs/                          installation, récupération, guide, mises à jour, architecture, release
+docs/                          installation, récupération, guide, mises à jour, architecture,
+                               disque interne, release
 ```
 
 ## Crédits et licences

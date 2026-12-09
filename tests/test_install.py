@@ -61,6 +61,168 @@ class InstallArgs(unittest.TestCase):
         self.assertIn("sudo bash install.sh", r.stderr)
 
 
+class InternalDiskInstall(unittest.TestCase):
+    """cmed-install-emmc is the one script that writes to the internal disk:
+    its refusals matter more than its happy path."""
+
+    def test_is_shipped_and_installed(self):
+        self.assertTrue((REPO / "overlay/root/usr/local/bin/cmed-install-emmc").is_file())
+        self.assertIn("cmed-install-emmc", (REPO / "install/overlay/steps/06-session.sh").read_text())
+
+    def test_help_is_free(self):
+        r = subprocess.run(["bash", str(REPO / "overlay/root/usr/local/bin/cmed-install-emmc"), "--help"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--copy", r.stdout)
+        self.assertIn("--wipe-state", r.stdout)
+
+    def test_writes_nothing_without_copy(self):
+        # Without --copy it must stop before any device is touched, even when
+        # it cannot tell what the internal disk is.
+        r = subprocess.run(["bash", str(REPO / "overlay/root/usr/local/bin/cmed-install-emmc")],
+                           capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("[-]", r.stderr)
+        for forbidden in ("mkfs", "dd if=", "cgpt add"):
+            self.assertNotIn(forbidden, r.stdout + r.stderr)
+
+    def test_never_touches_the_partition_table_by_default(self):
+        """The default path keeps ChromeOS: it only uses the existing C slots.
+
+        Repartitioning is what breaks ChromeOS recovery, so it must be opt-in
+        (--erase-chromeos) and must not leak into the ordinary copy.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        body = text.split("if ((ERASE_CHROMEOS)); then", 1)
+        self.assertEqual(len(body), 2, "the erase path must be one guarded block")
+        ordinary = body[0]
+        for forbidden in ("cgpt create", "cgpt add -s", "cgpt repair", "cgpt delete",
+                          "sgdisk", "parted", "wipefs"):
+            self.assertNotIn(forbidden, ordinary,
+                             f"the default path must not do {forbidden!r}")
+        # and it only ever formats ROOT-C
+        self.assertIn('mkfs.ext4 -F -L OMARCHY "$root_c"', text)
+
+    def test_erasing_chromeos_saves_the_table_first(self):
+        """A rebuilt table with no backup is an unrecoverable mistake.
+
+        --erase-chromeos is the one destructive option; it has to leave enough
+        behind to restore the machine, and it has to be as explicit as it is
+        dangerous.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        self.assertIn("--erase-chromeos", text)
+        self.assertIn("sgdisk --backup=", text)
+        self.assertIn("sgdisk --load-backup", text)
+        # the backup is saved before the table is cleared
+        self.assertLess(text.index("sgdisk --backup="), text.index("sgdisk --zap-all"))
+        # it asks for a different word than the ordinary copy
+        self.assertIn('Type ERASE: ', text)
+        # the erase happens BEFORE the copy: two copies of the system would
+        # both be slow and pointless
+        self.assertLess(text.index("sgdisk --zap-all"), text.index("# --- 4. copy the running system"))
+        # the root has to be ext4: the ChromeOS kernel mounts it with no
+        # initramfs, and has no btrfs driver built in
+        self.assertNotIn("mkfs.btrfs", text)
+
+    def test_chromeos_switch_refuses_when_chromeos_is_gone(self):
+        text = (REPO / "overlay/root/usr/local/bin/omarchy-cmed").read_text()
+        self.assertIn("chromeos-erased", text)
+
+    def test_boot_good_unit_only_runs_on_the_internal_disk(self):
+        unit = (REPO / "overlay/root/etc/systemd/system/omarchy-cmed-boot-good.service").read_text()
+        self.assertIn("ConditionPathExists=/var/lib/omarchy-cmed/internal-disk", unit)
+        script = (REPO / "overlay/root/usr/local/libexec/omarchy-cmed/boot-good").read_text()
+        self.assertIn("internal-disk", script)
+        # a stick that inherited the file must not touch the boot order
+        self.assertIn('[[ "/dev/${root_disk:-}" == "$disk" ]] || exit 0', script)
+
+    def test_stick_ships_the_tools_the_clone_needs(self):
+        lib = (REPO / "lib/packages.sh").read_text()
+        m = re.search(r"^CMED_EXTRA_PACKAGES=\(([^)]*)\)", lib, re.M)
+        self.assertIsNotNone(m)
+        self.assertEqual(set(m.group(1).split()),
+                         {"rsync", "e2fsprogs", "vboot-utils", "gptfdisk"})
+
+
+    def test_new_kernel_slot_has_one_try_so_chromeos_can_take_over(self):
+        """A clone that does not boot must fall back by itself.
+
+        cgpt marks a kernel slot successful before the firmware trusts it; if
+        the script marked KERN-C successful up front, a broken clone would
+        leave the machine with no fallback. The slot has to start unproven.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        self.assertIn('-S 0 -T 1 -P "$prio"', text)
+        self.assertNotIn('-S 1 -T 0 -P "$prio"', text)
+        # and the priority must clear every slot, not just KERN-A
+        self.assertIn("prio=$(( best + 1 ))", text)
+        self.assertNotIn("a_prio", text)
+
+    def test_root_is_found_by_partuuid_not_by_a_label(self):
+        """LABEL=OMARCHY is only unique while one copy exists on the machine."""
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        self.assertIn("PARTUUID=$root_c_partuuid", text)
+        self.assertNotIn("LABEL=OMARCHY  /", text)
+
+    def test_kernel_slot_is_found_by_partlabel(self):
+        """A kernel slot has no filesystem, so blkid -L cannot find it."""
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        self.assertIn("part_by_label KERN-C", text)
+        # the assignment, not the explanatory comment that names the mistake
+        self.assertNotIn('kern_c="$(blkid -L KERN-C', text)
+        self.assertNotIn('root_c="$(blkid -L ROOT-C', text)
+        self.assertIn("must be adjacent", text)
+
+    def test_the_way_back_to_chromeos_exists_and_survives_a_doubt(self):
+        """Docs used to promise a firmware kernel picker; there is none.
+
+        Going back to ChromeOS is lowering KERN-C, and it must be a command,
+        not a paragraph; and it must refuse when no slot would remain bootable.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/omarchy-cmed").read_text()
+        self.assertIn("cmd_chromeos", text)
+        self.assertIn("chromeos) cmd_chromeos", text)
+        self.assertIn('cgpt add -i "$n" -S 0 -T 0 -P 0 "$disk"', text)
+        self.assertIn("Refusing to disable it", text)
+        # and the check runs before need_root, so the refusal is reachable
+        # without a real disk (and testable)
+        body = text.split("cmd_chromeos() {", 1)[1].split("\n# The boot path", 1)[0]
+        self.assertLess(body.index("internal-disk is missing"), body.index("need_root"))
+
+    def test_plan_is_printable_even_when_the_disk_has_no_room(self):
+        """The default run explains; it must not die before showing the plan.
+
+        A stock ChromeOS disk has a zero-length ROOT-C. Someone running the
+        command with no arguments has to learn why, from the plan itself, not
+        from a refusal that arrives before any of it is printed.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        plan = text.index("This will turn $DEV")
+        refusal = text.index("if ((TOO_SMALL && !ERASE_CHROMEOS)); then\n  die")
+        self.assertLess(plan, refusal, "the plan must be printed before the refusal")
+
+    def test_clone_is_refused_when_it_would_not_fit(self):
+        """rsync must not fail halfway: a full ROOT-C leaves the disk unbootable.
+
+        The kernel modules, /usr and /var of a real Omarchy are not tiny; the
+        check has to be a real comparison, not a fixed 16 GiB floor.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
+        self.assertIn("free_after", text)
+        self.assertIn("is an unbootable clone", text)
+        # the check must come before the copy, not after it
+        self.assertLess(text.index("free_after"), text.index('"${RSYNC[@]}" || die'))
+
+    def test_docs_do_not_promise_a_firmware_kernel_menu(self):
+        for name in ("docs/INTERNE.md", "docs/GUIDE.md", "README.md", "docs/RECUPERATION.md"):
+            text = (REPO / name).read_text()
+            for bad in ("sélectionnable au menu du firmware",
+                        "au menu du firmware (écran",
+                        "le menu du firmware\n  (écran"):
+                self.assertNotIn(bad, text, f"{name} still promises a firmware kernel picker")
+
+
 class PacmanHold(unittest.TestCase):
     """cmed_write_pacman_hold is the one thing that must survive Omarchy
     rewriting pacman.conf, so it is exercised against real files."""
@@ -193,6 +355,29 @@ class ReleaseConsistency(unittest.TestCase):
         m2 = re.search(r"^HOLD_PKGS=\(([^)]*)\)", cli, re.M)
         self.assertIsNotNone(m2, "HOLD_PKGS is not defined in omarchy-cmed")
         self.assertEqual(set(m2.group(1).split()), lib_list)
+
+    def test_omarchy_packages_are_installed_explicitly(self):
+        # Omarchy's own lists are the machine's package set; they do NOT name
+        # the `omarchy` / `omarchy-settings` packages (an ISO bakes those into
+        # its image). Step 03 has to install them or the stick ends up with
+        # Hyprland and no Omarchy.
+        for f in REPO.glob("install/lists/*.packages"):
+            names = {l.split("#")[0].strip() for l in f.read_text().splitlines()}
+            self.assertNotIn("omarchy", names, f"{f.name} unexpectedly names the omarchy package")
+        step = (REPO / "install/overlay/steps/03-packages.sh").read_text()
+        self.assertIn("for pkg in omarchy-settings omarchy", step)
+        # and it must fail loudly rather than skip on a repository mismatch
+        self.assertIn("Could not install $pkg", step)
+
+    def test_session_starts_by_itself(self):
+        unit = (REPO / "overlay/root/etc/systemd/system/omarchy-desktop@.service").read_text()
+        self.assertRegex(unit, r"(?m)^WantedBy=multi-user.target$")
+        self.assertRegex(unit, r"(?m)^Restart=always$")
+        # Omarchy's PAM service, which records the session type before
+        # pam_systemd; plain `login` would register a tty session.
+        self.assertIn("PAMName=omarchy-login", unit)
+        step = (REPO / "install/overlay/steps/06-session.sh").read_text()
+        self.assertIn("omarchy-desktop@$U.service", step)   # enabled for the user
 
     def test_pacman_templates_cover_every_channel(self):
         # Omarchy's own aarch64 templates, for all three channels: the channel

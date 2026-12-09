@@ -7,6 +7,7 @@
 #   omarchy-cmed gpu [auto|off]   use the Mali userspace or plain llvmpipe
 #   omarchy-cmed update           pacman -Syu, then the Omarchy update, then the
 #                                 hold list, then the boot files (see docs)
+#   omarchy-cmed chromeos         make ChromeOS the thing that boots again
 #   omarchy-cmed doctor           check the pieces this overlay installs
 #
 # Everything here is idempotent and safe to run from the recovery console.
@@ -28,10 +29,39 @@ user_name() {
   printf '%s\n' "${u:-alarm}"
 }
 
+# Which kernel slot the firmware will pick, as cgpt reports it.
+boot_order_summary() {
+  local disk p row out=""
+  disk="$(cat "$STATE_DIR/internal-disk" 2>/dev/null || true)"
+  [[ -n "$disk" && -b "$disk" ]] || { printf 'from the stick (no internal disk copied)'; return 0; }
+  command -v cgpt >/dev/null 2>&1 || { printf 'cgpt missing'; return 0; }
+  for p in "$disk"?*; do
+    [[ -b "$p" ]] || continue
+    local lab; lab="$(blkid -s PARTLABEL -o value "$p" 2>/dev/null || true)"
+    case "$lab" in KERN-*) ;; *) continue ;; esac
+    row="$(cgpt show -i "${p##*[!0-9]}" "$disk" 2>/dev/null || true)"
+    out+="${out:+, }$lab prio=$(sed -n 's/^ *priority *//p' <<<"$row" | head -1)"
+    if [[ "$(sed -n 's/^ *successful *//p' <<<"$row" | head -1)" == 1 ]]; then
+      out+=" successful"
+    else
+      out+=" tries=$(sed -n 's/^ *tries *//p' <<<"$row" | head -1)"
+    fi
+  done
+  printf '%s' "${out:-unknown}"
+}
+
 cmd_status() {
   local u; u="$(user_name)"
   say "omarchy-cmed status"
   say "  kernel      : $(uname -r)"
+  say "  boot order  : $(boot_order_summary)"
+  [[ -e "$STATE_DIR/chromeos-erased" ]] &&
+    say "  ChromeOS    : erased (this disk is Omarchy's alone; recovery image to restore it)"
+  if [[ -r /var/lib/omarchy-cmed/internal-disk ]]; then
+    say "  running from: internal disk $(cat /var/lib/omarchy-cmed/internal-disk) (cloned $(cat /var/lib/omarchy-cmed/cloned-at 2>/dev/null || echo '?'))"
+  else
+    say "  running from: the USB stick"
+  fi
   say "  session     : omarchy-desktop@$u.service = $(systemctl is-active "omarchy-desktop@$u.service" 2>/dev/null || echo inactive), $(systemctl is-enabled "omarchy-desktop@$u.service" 2>/dev/null || echo not-enabled)"
   say "  console     : omarchy-console@$u.service = $(systemctl is-active "omarchy-console@$u.service" 2>/dev/null || echo inactive)"
   say "  seatd       : $(systemctl is-active seatd.service 2>/dev/null || echo unknown), SEATD_VTBOUND=$(systemctl show -p Environment --value seatd.service 2>/dev/null | tr ' ' '\n' | sed -n 's/^SEATD_VTBOUND=//p' | tail -1)"
@@ -105,6 +135,63 @@ cmd_gpu() {
     off)  need_root "$@"; mkdir -p /etc/omarchy-cmed; : >/etc/omarchy-cmed/gpu-off; say "gpu: off (llvmpipe). Reboot or log out to apply." ;;
     *) die "omarchy-cmed gpu [auto|off]" ;;
   esac
+}
+
+# Put the internal disk back on ChromeOS, from Omarchy itself.
+#
+# There is no kernel picker at the firmware's developer screen: it boots the
+# highest-priority kernel slot, which after cmed-install-emmc is KERN-C. Going
+# back therefore means lowering KERN-C below ChromeOS's slots - and this is the
+# one command a person is most likely to need in a hurry, so it has to work
+# without a stick and without knowing cgpt.
+cmd_chromeos() {
+  local disk kern_c n best=0 p pr
+  local target="${CMED_CHROMEOS_DISK:-$(cat "$STATE_DIR/internal-disk" 2>/dev/null || true)}"
+  [[ -n "$target" && -b "$target" ]] ||
+    die "This does not look like a system cloned from the stick (/var/lib/omarchy-cmed/internal-disk is missing)."
+  [[ -e "$STATE_DIR/chromeos-erased" ]] &&
+    die "ChromeOS was erased when this disk was set up (--erase-chromeos): there is no ChromeOS left to boot. Bring it back with the official recovery image, or restore the partition table saved at $STATE_DIR/gpt-before.bin with: sgdisk --load-backup=... $target"
+  need_root "$@"
+  disk="$target"
+  command -v cgpt >/dev/null 2>&1 || die "cgpt is missing: it came with the stick's vboot-utils."
+  for p in "$disk"?*; do
+    [[ -b "$p" ]] || continue
+    [[ "$(blkid -s PARTLABEL -o value "$p" 2>/dev/null || true)" == "KERN-C" ]] && { kern_c="$p"; break; }
+  done
+  [[ -n "${kern_c:-}" ]] || die "KERN-C not found on $disk."
+
+  # Same rule the firmware uses, in reverse: every other kernel slot's priority
+  # stays as it is, KERN-C goes to 0 with no tries and no "successful". The
+  # firmware then picks the best of KERN-A/B.
+  for p in "$disk"?*; do
+    [[ -b "$p" ]] || continue
+    [[ "$p" == "$kern_c" ]] && continue
+    pr="$(cgpt show -i "${p##*[!0-9]}" -P "$disk" 2>/dev/null || echo 0)"
+    (( pr > best )) && best=$pr
+  done
+  # If every other slot is empty, KERN-C *is* the machine's only system: there
+  # is nothing to fall back to, and lowering it would leave a machine that boots
+  # nothing. ChromeOS recovery is then the only way back, so say no.
+  (( best > 0 )) || die "Every other kernel slot on $disk is empty: KERN-C is the only thing this machine can boot. Refusing to disable it. Restore ChromeOS with the recovery image first (docs/INTERNE.md)."
+  if command -v futility >/dev/null 2>&1; then
+    for p in "$disk"?*; do
+      [[ -b "$p" ]] || continue
+      [[ "$p" == "$kern_c" ]] && continue
+      case "$(blkid -s PARTLABEL -o value "$p" 2>/dev/null || true)" in
+        KERN-A|KERN-B)
+          futility vbutil_kernel --verify "$p" >/dev/null 2>&1 ||
+            warn "$(basename "$p") does not verify as a bootable kernel; ChromeOS may not start from it."
+          ;;
+      esac
+    done
+  fi
+  n="${kern_c##*[!0-9]}"
+  cgpt add -i "$n" -S 0 -T 0 -P 0 "$disk" ||
+    die "cgpt could not lower KERN-C (partition $n on $disk). Nothing changed."
+  say "ChromeOS is the default boot again: KERN-C (partition $n) is now priority 0."
+  say "Reboot, and ChromeOS starts. Omarchy is still on the disk: to come back to it,"
+  say "boot the stick and run  sudo cmed-install-emmc --copy  again, which puts KERN-C"
+  say "back in front (it copies again, which is safe: ROOT-C is rewritten from the stick)."
 }
 
 # The boot path the base installer owns: replacing any of these with a newer
@@ -233,7 +320,8 @@ case "$cmd" in
   display) cmd_display "$@" ;;
   gpu) cmd_gpu "$@" ;;
   hold) cmd_hold "$@" ;;
+  chromeos) cmd_chromeos "$@" ;;
   update) cmd_update "$@" ;;
   doctor) cmd_doctor ;;
-  *) die "Usage: omarchy-cmed status|display|gpu|hold|update|doctor" ;;
+  *) die "Usage: omarchy-cmed status|display|gpu|hold|update|doctor|chromeos" ;;
 esac

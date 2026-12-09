@@ -1,0 +1,15 @@
+[Unit]
+Description=omarchy-cmed: mark the internal disk's kernel slot successful (ChromeOS boot order)
+# ChromeOS's firmware drops a kernel slot's tries until it marks itself
+# successful, then falls back to ChromeOS. This runs late, once the system is
+# really up. A no-op when running from the USB stick.
+After=multi-user.target graphical.target
+ConditionPathExists=/var/lib/omarchy-cmed/internal-disk
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/omarchy-cmed/boot-good
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
