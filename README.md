@@ -37,7 +37,7 @@ Expérimental, et honnête à ce sujet :
 | Session Omarchy (`uwsm` + Hyprland) | via `omarchy-desktop@<utilisateur>.service`, schéma quigon du Lenovo |
 | GPU Mali | ce que la clé de base a : le lanceur `hyprland-mali` de tarkin, `libmali` de ChromeOS + shim, sinon llvmpipe |
 | Console de secours (cage + foot) | présente, désactivée par défaut, `omarchy-cmed display console` |
-| Mécanique (syntaxe bash, bibliothèques, disposition de la clé) | testée dans `tests/` (35 tests), sans matériel |
+| Mécanique (syntaxe bash, bibliothèques, disposition de la clé) | testée dans `tests/` (49 tests), sans matériel |
 | Clonage de la clé sur l'eMMC (disque interne, à la place de ChromeOS) | `cmed-install-emmc`, sur la méthode validée du port Lenovo ; même réserve que ci-dessous |
 | **Une installation complète sur un CM1406** | **pas encore consignée dans ce dépôt.** Considérez la première exécution comme une mise au point, et gardez une photo de la disposition de la clé (sortie de `run-overlay.sh --dry-run`) |
 

@@ -9,8 +9,39 @@ version de l'overlay cible.
 Rien de tout cela n'a encore été exécuté sur un CM1406 : voir la section « État »
 du README. C'est la version à mettre au point, pas une version stable.
 
+### Corrigé après relecture du script de clonage
+
+Cinq défauts qui auraient empêché le clone de démarrer, plus une affirmation
+fausse dans la documentation :
+
+- `KERN-C`/`ROOT-C` étaient cherchés avec `blkid -L` (label de **système de
+  fichiers**). Une partition noyau n'a pas de système de fichiers : la recherche
+  ne trouvait rien. Désormais par `PARTLABEL`.
+- `KERN-C` était marqué **réussi avant le premier démarrage**, ce qui supprime
+  le repli du firmware : un clone qui ne démarre pas laissait un écran noir
+  sans retour. Désormais `-S 0 -T 1`, et c'est `boot-good` qui le marque.
+- La priorité de `KERN-C` valait « KERN-A + 1 », ce qui **égale** la priorité de
+  `KERN-B` sur un ChromeOS à jour : ce n'était pas un ordre de démarrage.
+  Désormais au-dessus de tous les emplacements.
+- Le nouveau `fstab` adressait `/` par `LABEL=OMARCHY`, unique seulement tant
+  qu'il n'existe qu'une copie sur la machine. Désormais par `PARTUUID`.
+- Rien n'arrêtait une copie plus grosse que `ROOT-C` : `rsync` échouait à
+  mi-chemin et le clone était inutilisable. L'espace est mesuré avant d'écrire.
+- La doc promettait que ChromeOS restait « sélectionnable au menu du firmware ».
+  Il n'y a pas de menu de ce genre. `omarchy-cmed chromeos` a été ajouté, et il
+  refuse quand `KERN-C` est le seul emplacement amorçable.
+
 ### Ce qui fonctionne, par conception et par test
 
+- **`cmed-install-emmc`** : le second temps, depuis la clé. Copie son noyau
+  dans `KERN-C`, formate `ROOT-C` et y copie le système, arme `KERN-C` avec
+  **un seul essai** (un clone qui ne démarre pas retombe sur ChromeOS tout
+  seul), puis `omarchy-cmed-boot-good` le marque réussi une fois Omarchy
+  debout. Ne repartitionne jamais. Sur un disque d'origine, `ROOT-C` fait
+  0 secteur : le script s'arrête et donne les chiffres, la découpe de `STATE`
+  est décrite dans `docs/INTERNE.md`, pas automatisée.
+- **`omarchy-cmed chromeos`** : remet ChromeOS en tête du démarrage depuis
+  Omarchy (il n'y a pas de choix de noyau à l'écran développeur).
 - **`install.sh`** : une commande depuis la VT2 de ChromeOS. Choisit tout seul
   entre « clé déjà fabriquée » (overlay seul) et `--fresh` (installeur de base
   épinglé puis overlay). `--list`, `--dry-run`, `--base`, `--overlay`,
@@ -42,7 +73,7 @@ du README. C'est la version à mettre au point, pas une version stable.
   intacte ; guide de récupération recopié sur la clé.
 - **`omarchy-cmed`** : `status`, `doctor`, `display desktop|console`,
   `gpu auto|off`, `hold show|set`, `update [--allow-kernel]`.
-- **`tests/`** : 35 tests sans matériel — syntaxe de tous les scripts, noms de
+- **`tests/`** : 49 tests sans matériel — syntaxe de tous les scripts, noms de
   partitions, détection USB sur un faux `/sys`, fichier d'état (permissions,
   suppression, reprise), sélection de l'utilisateur, analyse d'arguments
   d'`install.sh`, cohérence de la release (fichiers installés, unités,
