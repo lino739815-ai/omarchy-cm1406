@@ -1,0 +1,53 @@
+#!/bin/bash
+# The recovery console: a terminal on the panel, no GPU userspace involved.
+#
+# It is the base installer's terminal path (cage + foot, pixman renderer),
+# reimplemented here so it cannot depend on TARKIN_SESSION: the base stick's
+# /etc/tarkin/console.env may say "desktop", and its script sources that file
+# after the environment, which would start a compositor instead of a terminal.
+# Recovery must be the simplest thing on the machine.
+set -u
+
+u="${CMED_CONSOLE_USER:-$(sed -n 's/^CMED_USER=//p' /etc/omarchy-cmed/console.env 2>/dev/null)}"
+u="${u:-$(sed -n 1p /var/lib/omarchy-cmed/user 2>/dev/null)}"
+u="${u:-alarm}"
+home="$(getent passwd "$u" | cut -d: -f6)"
+uid="$(id -u "$u" 2>/dev/null)" || { echo "console: no such user: $u" >&2; exit 1; }
+cd "$home" 2>/dev/null || cd /
+export HOME="$home" USER="$u" LOGNAME="$u"
+export XDG_RUNTIME_DIR="/run/user/$uid"
+n=0
+while [[ ! -d "$XDG_RUNTIME_DIR" && $n -lt 60 ]]; do sleep 1; n=$((n+1)); done
+if [[ ! -d "$XDG_RUNTIME_DIR" ]]; then
+  echo "console: $XDG_RUNTIME_DIR missing after ${n}s; is the user lingering?" >&2
+  echo "console: from another machine, mount the stick and check /var/lib/systemd/linger/$u" >&2
+  exit 1
+fi
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+export XDG_SESSION_TYPE=wayland
+export LIBSEAT_BACKEND=seatd SEATD_VTBOUND=0
+export LANG="${LANG:-C.UTF-8}"
+
+# The card that is not a render node: cage wants the DRM card.
+n=0
+until compgen -G "/dev/dri/card[0-9]" >/dev/null || (( n >= 20 )); do sleep 1; n=$((n+1)); done
+card=/dev/dri/card0
+for c in /sys/class/drm/card[0-9]; do
+  [[ -e "$c" && -e "/dev/dri/$(basename "$c")" ]] || continue
+  if [[ "$(readlink -f "$c/device/driver" 2>/dev/null)" == *mediatek* ]]; then
+    card="/dev/dri/$(basename "$c")"
+    break
+  fi
+done
+
+# Nothing from a previous, GPU-accelerated session: software rendering only.
+unset LD_PRELOAD LD_LIBRARY_PATH LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER \
+  MESA_LOADER_DRIVER_OVERRIDE WLR_RENDERER_ALLOW_SOFTWARE AQ_NO_MODIFIERS
+export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 WLR_DRM_DEVICES="$card"
+export AQ_DRM_DEVICES="$card"
+export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-us}"
+
+command -v cage >/dev/null 2>&1 || { echo "console: cage is missing (pacman -S cage)" >&2; exit 1; }
+command -v foot >/dev/null 2>&1 || { echo "console: foot is missing (pacman -S foot)" >&2; exit 1; }
+echo "console: $card, user $u, cage + foot"
+exec cage -- foot

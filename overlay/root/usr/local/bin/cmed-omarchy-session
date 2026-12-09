@@ -1,0 +1,114 @@
+#!/bin/bash
+# Omarchy session for the ASUS Chromebook CM1406 (google,tarkin), started by
+# omarchy-desktop.service.
+#
+# This is Omarchy's own session: the same `uwsm start -g -1 -e -D Hyprland
+# hyprland.desktop` as Omarchy's wayland-session file, with the environment
+# this machine needs and nothing else. Omarchy configuration stays where
+# Omarchy put it (~/.config/hypr/*.lua, /etc/skel, themes): this wrapper never
+# writes user config.
+#
+# Hardware paths, decided from the running kernel:
+#
+#   ChromeOS kernel (*-cros*): no VT. seatd runs with SEATD_VTBOUND=0 (drop-in
+#     written by step 06) and uwsm gets a logind seat from the unit's
+#     PAMName=login + XDG_SEAT/XDG_SESSION_ID, as the Lenovo quigon port does,
+#     so its env preloader never looks for /sys/class/tty/tty0/active.
+#     GPU: whichever Mali userspace the base stick installed:
+#       - the tarkin "hyprland-mali" launcher from install-hyprland.sh
+#         (/usr/local/lib/tarkin-gpu), used as the compositor;
+#       - else ChromeOS's libmali + egl-mali-shim, if present under
+#         /usr/local/lib/cmed-gpu (installed by the overlay from a booted stick);
+#       - else llvmpipe, with one line in the journal saying so.
+#     Apps keep the system Mesa: the shim/wrapper clear LD_PRELOAD and
+#     LD_LIBRARY_PATH for the compositor's children.
+#
+#   Mainline/other kernel: mediatek-drm drives the panel and Mesa renders on
+#     the Mali through Panfrost, so nothing is overridden; the DRM device is
+#     picked by path because the card number is not fixed there.
+set -u
+
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export LIBSEAT_BACKEND=seatd
+export SEATD_VTBOUND=0
+export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_DESKTOP=Hyprland
+export XDG_CURRENT_DESKTOP=Hyprland
+unset WAYLAND_DISPLAY DISPLAY
+
+cd "$HOME" || exit 1
+
+# Machine settings: CMED_GPU=auto|off (see etc/omarchy-cmed/session.env), and
+# the marker `omarchy-cmed gpu off` writes, which wins over the file so the
+# command always has the last word without rewriting a user-editable file.
+cmed_gpu=auto
+# shellcheck source=/dev/null
+[[ -r /etc/omarchy-cmed/session.env ]] && . /etc/omarchy-cmed/session.env
+cmed_gpu="${CMED_GPU:-auto}"
+[[ -e /etc/omarchy-cmed/gpu-off ]] && cmed_gpu=off
+
+kernel="$(uname -r)"
+gpu_note="stock Mesa/Panfrost"
+start_cmd=(uwsm start -g -1 -e -D Hyprland hyprland.desktop)
+
+case "$kernel" in
+  *-cros*|*chromeos*)
+    AQ_DRM_DEVICES=/dev/dri/card0
+    AQ_NO_MODIFIERS=1
+    HYPRLAND_EGL_NO_MODIFIERS=1
+    GBM_ALWAYS_SOFTWARE=1
+    if [[ "$cmed_gpu" == off ]]; then
+      LIBGL_ALWAYS_SOFTWARE=1
+      GALLIUM_DRIVER=llvmpipe
+      gpu_note="llvmpipe (CMED_GPU=off)"
+    elif [[ -x /usr/local/bin/hyprland-mali ]]; then
+      # The tarkin launcher sets its own environment and execs start-hyprland;
+      # uwsm starts it as the session's compositor, so the session, the app
+      # daemon and uwsm-app stay Omarchy's.
+      start_cmd=(uwsm start -g -1 -e -D Hyprland /usr/local/bin/hyprland-mali)
+      gpu_note="tarkin hyprland-mali launcher"
+    elif [[ -f /usr/local/lib/cmed-gpu/mali/libmali.so.0.54.1 && -f /usr/local/lib/cmed-gpu/lib/egl-mali-shim.so ]]; then
+      LD_LIBRARY_PATH=/usr/local/lib/cmed-gpu/mali
+      LD_PRELOAD=/usr/local/lib/cmed-gpu/lib/egl-mali-shim.so
+      QUIGON_EGL_SHIM_EXE=Hyprland
+      QUIGON_DRM_PRIMARY=/dev/dri/card0
+      gpu_note="ChromeOS libmali + egl-mali-shim"
+    else
+      LIBGL_ALWAYS_SOFTWARE=1
+      GALLIUM_DRIVER=llvmpipe
+      gpu_note="llvmpipe (no Mali userspace on this stick)"
+    fi
+    ;;
+  *)
+    if [[ -e /dev/dri/by-path/platform-mediatek-drm-card ]]; then
+      AQ_DRM_DEVICES="$(readlink -f /dev/dri/by-path/platform-mediatek-drm-card)"
+    else
+      AQ_DRM_DEVICES=/dev/dri/card0
+    fi
+    ;;
+esac
+export AQ_DRM_DEVICES
+export AQ_NO_MODIFIERS HYPRLAND_EGL_NO_MODIFIERS GBM_ALWAYS_SOFTWARE
+if [[ -n "${LD_LIBRARY_PATH:-}" ]]; then export LD_LIBRARY_PATH; else unset LD_LIBRARY_PATH; fi
+if [[ -n "${LD_PRELOAD:-}" ]]; then export LD_PRELOAD; else unset LD_PRELOAD; fi
+if [[ -n "${QUIGON_EGL_SHIM_EXE:-}" ]]; then export QUIGON_EGL_SHIM_EXE QUIGON_DRM_PRIMARY; fi
+
+# The session's CPU boost goes to the two fast cores, the way ChromeOS does it
+# on this SoC. Best effort; never blocks the session.
+if [[ -x /usr/local/libexec/omarchy-cmed/cmed-cpu-boost ]]; then
+  /usr/local/libexec/omarchy-cmed/cmed-cpu-boost >/dev/null 2>&1 &
+fi
+
+# Once, after the first session is up: the CM1406 touches that Omarchy's own
+# first-run has no reason to know about (Chromium flags, the first-boot
+# notification). It marks itself done and is a no-op afterwards. Delayed so it
+# runs under the running compositor, not before it.
+if [[ -x /usr/local/bin/omarchy-cmed-first-boot && ! -e /var/lib/omarchy-cmed/first-boot.done ]]; then
+  ( sleep 20; /usr/local/bin/omarchy-cmed-first-boot ) >/dev/null 2>&1 &
+fi
+
+# One line per boot in the journal: which kernel, which GPU path, which device.
+# tarkin-diag and the overlay's verify step read this.
+echo "cmed-omarchy-session: kernel $kernel, GPU $gpu_note, display $AQ_DRM_DEVICES, exec ${start_cmd[*]}" >&2
+
+exec "${start_cmd[@]}"

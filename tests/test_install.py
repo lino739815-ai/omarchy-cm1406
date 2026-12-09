@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Tests for install.sh (the top-level command) and the release's self-consistency.
+
+Nothing here needs root, a stick or the network: install.sh is driven only as
+far as its argument parsing and its refusal paths, and the release is checked
+by reading the files it ships.
+
+Run: python3 -m unittest discover -s tests -v
+"""
+import os
+import re
+import tempfile
+import subprocess
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def run(args, env=None, cwd=None):
+    e = os.environ.copy()
+    e.update(env or {})
+    return subprocess.run(
+        ["bash", str(REPO / "install.sh")] + args,
+        capture_output=True, text=True, env=e, cwd=cwd or str(REPO), timeout=120,
+    )
+
+
+class InstallArgs(unittest.TestCase):
+    def test_help_is_free(self):
+        r = run(["--help"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--fresh", r.stdout)
+        self.assertIn("--overlay", r.stdout)
+
+    def test_unknown_option_is_refused(self):
+        r = run(["--nonsense"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Unknown option", r.stderr)
+
+    def test_fresh_needs_a_device(self):
+        r = run(["--fresh"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--fresh needs a device", r.stderr)
+
+    def test_list_works_without_root(self):
+        # The first command a stuck user runs must never need sudo.
+        if os.geteuid() == 0:
+            self.skipTest("running as root, the case cannot be exercised")
+        for script in ("install.sh", "run-overlay.sh"):
+            r = subprocess.run(["bash", str(REPO / script), "--list"],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("USB disks", r.stdout)
+
+    def test_non_root_is_told_to_use_sudo(self):
+        if os.geteuid() == 0:
+            self.skipTest("this checkout is being tested as root")
+        r = run([])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("sudo bash install.sh", r.stderr)
+
+
+class PacmanHold(unittest.TestCase):
+    """cmed_write_pacman_hold is the one thing that must survive Omarchy
+    rewriting pacman.conf, so it is exercised against real files."""
+
+    def hold_conf(self, text):
+        import tempfile
+        d = Path(tempfile.mkdtemp(prefix="cmed-hold-"))
+        (d / "etc").mkdir()
+        (d / "etc/pacman.conf").write_text(text)
+        r = subprocess.run(
+            ["bash", "-c",
+             f'. lib/common.sh; . lib/packages.sh; '
+             f'cmed_write_pacman_hold "{d}" >/dev/null; cat "{d}/etc/pacman.conf"'],
+            capture_output=True, text=True, cwd=str(REPO), timeout=60)
+        return d, r
+
+    def test_adds_the_hold_to_omarchys_fresh_template(self):
+        d, r = self.hold_conf("[options]\nColor\nHoldPkg = pacman glibc\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("IgnorePkg   = linux-aarch64 linux-aarch64-headers", r.stdout)
+        self.assertIn("linux-firmware mkinitcpio busybox", r.stdout)
+
+    def test_keeps_an_existing_ignore_line_and_does_not_duplicate(self):
+        d, r = self.hold_conf("[options]\nIgnorePkg = python-astroid\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("python-astroid", r.stdout)
+        # one IgnorePkg line, listing the kernel packages once each
+        self.assertEqual(r.stdout.count("IgnorePkg"), 1, r.stdout)
+        self.assertEqual(r.stdout.split().count("linux-aarch64"), 1, r.stdout)
+
+    def test_is_idempotent(self):
+        d = Path(tempfile.mkdtemp(prefix="cmed-hold-"))
+        (d / "etc").mkdir()
+        conf = d / "etc/pacman.conf"
+        conf.write_text("[options]\nColor\n")
+        for _ in range(2):
+            subprocess.run(
+                ["bash", "-c", f'. lib/common.sh; . lib/packages.sh; cmed_write_pacman_hold "{d}"'],
+                capture_output=True, cwd=str(REPO), timeout=60)
+        self.assertEqual(conf.read_text().count("IgnorePkg"), 1, conf.read_text())
+
+    def test_missing_conf_is_an_error_not_a_silent_success(self):
+        d = Path(tempfile.mkdtemp(prefix="cmed-hold-"))
+        r = subprocess.run(
+            ["bash", "-c", f'. lib/common.sh; . lib/packages.sh; cmed_write_pacman_hold "{d}"'],
+            capture_output=True, text=True, cwd=str(REPO), timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+
+
+class InstallNonInteractive(unittest.TestCase):
+    def test_unreadable_password_file_is_refused_before_anything_runs(self):
+        r = run(["--fresh", "/dev/sdz"], env={"CMED_PASSWORD_FILE": "/nonexistent/pw"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("CMED_PASSWORD_FILE", r.stderr)
+
+    def test_password_file_reaches_the_base_installer_as_its_own_variable(self):
+        # The base installer documents TARKIN_PASSWORD_FILE; the overlay must
+        # not invent a flag for it.
+        text = (REPO / "install.sh").read_text()
+        self.assertIn("TARKIN_PASSWORD_FILE=$CMED_PASSWORD_FILE", text)
+        self.assertIn("--no-desktop", text)
+
+
+class ReleaseConsistency(unittest.TestCase):
+    """The release must not reference files it does not ship, and the shipped
+    session files must be the ones the steps install."""
+
+    def test_overlay_files_the_steps_install_exist(self):
+        session = (REPO / "install/overlay/steps/06-session.sh").read_text()
+        for rel in re.findall(r"^inst (\S+)", session, re.M):
+            self.assertTrue((REPO / "overlay/root" / rel).is_file(), rel)
+
+    def test_console_unit_runs_this_releases_script(self):
+        unit = (REPO / "overlay/root/etc/systemd/system/omarchy-console@.service").read_text()
+        self.assertIn("ExecStart=/usr/local/libexec/omarchy-cmed/console", unit)
+        # The base installer's own script may be missing or overridden by
+        # TARKIN_SESSION; recovery must not depend on either.
+        self.assertNotIn("ExecStart=/usr/local/libexec/tarkin/console", unit)
+
+    def test_desktop_and_console_conflict_symmetrically(self):
+        d = (REPO / "overlay/root/etc/systemd/system/omarchy-desktop@.service").read_text()
+        c = (REPO / "overlay/root/etc/systemd/system/omarchy-console@.service").read_text()
+        self.assertRegex(d, r"(?m)^Conflicts=omarchy-console@%i\.service$")
+        self.assertRegex(c, r"(?m)^Conflicts=omarchy-desktop@%i\.service$")
+
+    def test_every_step_initialises_its_state_and_chroot(self):
+        for step in sorted((REPO / "install/overlay/steps").glob("[0-9][0-9]-*.sh")):
+            text = step.read_text()
+            self.assertIn('. "$HERE/lib/state.sh"', text, f"{step.name} does not source state.sh")
+            self.assertIn('state_init "$DEV"', text, f"{step.name} does not call state_init")
+            if "${run[" in text:
+                # `run` is set by cmed_target_run (dynamic scoping) or locally.
+                self.assertTrue(
+                    'cmed_target_run "$MNT"' in text or "run=(" in text,
+                    f"{step.name} uses ${{run[@]}} without cmed_target_run",
+                )
+
+    def test_every_step_is_listed_by_run_overlay(self):
+        runner = (REPO / "run-overlay.sh").read_text()
+        listed = re.search(r"^STEPS=\((.*)\)$", runner, re.M).group(1).split()
+        on_disk = sorted(p.stem for p in (REPO / "install/overlay/steps").glob("[0-9][0-9]-*.sh"))
+        self.assertEqual(sorted(listed), on_disk)
+
+    def test_every_referenced_doc_exists(self):
+        # docs/ is what makes an offline copy usable; a link to a file that is
+        # not in the release is a dead end on a machine with no search engine.
+        for md in list(REPO.glob("*.md")) + list((REPO / "docs").glob("*.md")):
+            for target in re.findall(r"\]\(([^)#]+\.md)\)", md.read_text()):
+                if target.startswith(("http://", "https://")):
+                    continue
+                path = (md.parent / target).resolve()
+                self.assertTrue(path.is_file(), f"{md.name} links to missing {target}")
+
+    def test_recovery_guide_is_shipped(self):
+        # Step 07 copies exactly this file onto the stick; a release without it
+        # would leave a black-screened machine with no on-stick instructions.
+        self.assertTrue((REPO / "docs/RECUPERATION.md").is_file())
+        step = (REPO / "install/overlay/steps/07-console.sh").read_text()
+        self.assertIn("docs/RECUPERATION.md", step)
+
+    def test_hold_list_is_the_same_in_the_library_and_on_the_stick(self):
+        # Two implementations (the overlay's lib and the stick's own
+        # omarchy-cmed), one list: a divergence would mean the stick checks a
+        # different hold than the one the installer wrote.
+        lib = (REPO / "lib/packages.sh").read_text()
+        m = re.search(r'^CMED_HOLD_PKGS="([^"]+)"', lib, re.M)
+        self.assertIsNotNone(m, "CMED_HOLD_PKGS is not defined in lib/packages.sh")
+        lib_list = set(m.group(1).split())
+        cli = (REPO / "overlay/root/usr/local/bin/omarchy-cmed").read_text()
+        m2 = re.search(r"^HOLD_PKGS=\(([^)]*)\)", cli, re.M)
+        self.assertIsNotNone(m2, "HOLD_PKGS is not defined in omarchy-cmed")
+        self.assertEqual(set(m2.group(1).split()), lib_list)
+
+    def test_pacman_templates_cover_every_channel(self):
+        # Omarchy's own aarch64 templates, for all three channels: the channel
+        # is a setting, and a missing one makes the overlay refuse a channel
+        # Omarchy itself offers.
+        d = REPO / "install/templates/pacman/aarch64"
+        for channel in ("stable", "rc", "edge"):
+            self.assertTrue((d / f"pacman-{channel}.conf").is_file(), channel)
+            self.assertTrue((d / f"mirrorlist-{channel}").is_file(), channel)
+            conf = (d / f"pacman-{channel}.conf").read_text()
+            self.assertIn(f"pkgs.omarchy.org/{channel}/$arch", conf)
+
+    def test_versions_env_agrees_with_the_shipped_lists(self):
+        env = {}
+        for line in (REPO / "versions.env").read_text().splitlines():
+            m = re.match(r"^(CMED_[A-Z0-9_]+)=(.*)$", line)
+            if m:
+                env[m.group(1)] = m.group(2).strip('"')
+        import hashlib
+        for key, fname in (
+            ("CMED_OMARCHY_BASE_SHA256", "omarchy-base.packages"),
+            ("CMED_OMARCHY_AARCH64_SHA256", "omarchy-aarch64.packages"),
+        ):
+            got = hashlib.sha256((REPO / "install/lists" / fname).read_bytes()).hexdigest()
+            self.assertEqual(got, env[key], f"{fname} does not match versions.env")
+        self.assertIn("v" + env["CMED_OMARCHY_VERSION"], env["CMED_OMARCHY_SOURCE"])
+
+
+class OmarchySet(unittest.TestCase):
+    def test_aarch64_set_is_base_plus_aarch64_minus_x86_only(self):
+        out = subprocess.run(
+            ["bash", "-c",
+             '. lib/common.sh; . lib/packages.sh; cmed_omarchy_aarch64_list install/lists'],
+            capture_output=True, text=True, cwd=str(REPO), timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        names = out.stdout.split()
+
+        def names_of(p):
+            return [s for s in re.sub(r"(?m)#.*$", "", (REPO / p).read_text()).split() if s]
+
+        base = names_of("install/lists/omarchy-base.packages")
+        aarch = names_of("install/lists/omarchy-aarch64.packages")
+        x86 = names_of("install/lists/omarchy-x86_64-only.packages")
+        expected = [n for n in dict.fromkeys(base + aarch) if n not in set(x86)]
+        self.assertEqual(names, expected)
+        self.assertTrue(set(x86).isdisjoint(names), "x86_64-only package in the aarch64 set")
+
+
+if __name__ == "__main__":
+    unittest.main()

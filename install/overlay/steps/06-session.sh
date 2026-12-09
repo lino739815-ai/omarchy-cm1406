@@ -1,0 +1,132 @@
+#!/bin/bash
+# Step 06-session: replace the base stick's terminal-first console with the
+# Omarchy session, as a systemd unit (there is no VT to log in from and no
+# display manager that works on this board).
+#
+# Files come from the release's overlay/root tree, so what lands on the stick
+# is exactly what the release ships and what tests/ reads. This step only
+# decides what gets enabled for whom.
+set -euo pipefail
+DEV="$1"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CMED_ROOT="$HERE"
+. "$HERE/lib/common.sh"
+. "$HERE/lib/state.sh"
+. "$HERE/lib/packages.sh"
+. "$CMED_ROOT/versions.env"
+state_init "$DEV"
+export CMED_STATE_FILE
+
+MNT="${CMED_MNT:-/mnt/omarchy-cmed}"
+mountpoint -q "$MNT" || cmed_die "$MNT is not mounted. Run the overlay from the beginning (step 01-rootfs mounts it)."
+U="$(cmed_stick_user "$MNT")"
+UID_N="$(awk -F: -v u="$U" '$1 == u {print $3}' "$MNT/etc/passwd")"
+
+SRC="$CMED_ROOT/overlay/root"
+[[ -d "$SRC" ]] || cmed_die "Missing $SRC (the release is incomplete)."
+
+cmed_log "Installing the Omarchy session for $U"
+
+changed=()
+# cmed_install_if_changed returns 0 when it copied (the file changed) and 1
+# when the destination was already identical.
+inst() {
+  local rel="$1" mode="${2:-644}"
+  if cmed_install_if_changed "$SRC/$rel" "$MNT/$rel" "$mode"; then
+    changed+=("$(basename "$rel")")
+  fi
+}
+inst usr/local/bin/cmed-omarchy-session 755
+inst usr/local/bin/omarchy-cmed 755
+inst usr/local/bin/omarchy-cmed-first-boot 755
+inst usr/local/libexec/omarchy-cmed/cmed-cpu-boost 755
+inst usr/local/libexec/omarchy-cmed/console 755
+inst etc/systemd/system/omarchy-desktop@.service 644
+inst etc/systemd/system/omarchy-console@.service 644
+inst etc/systemd/system/seatd.service.d/novt.conf 644
+inst etc/tmpfiles.d/omarchy-cmed-seat.conf 644
+inst etc/omarchy-cmed/session.env 644
+
+if ((!CMED_DRY_RUN)); then
+  # /usr/bin/omarchy is where Omarchy's own binaries live; the short form is
+  # what its docs use.
+  if [[ -x "$MNT/usr/bin/omarchy" ]]; then
+    mkdir -p "$MNT/usr/local/bin"
+    ln -sfn /usr/bin/omarchy "$MNT/usr/local/bin/omarchy"
+  fi
+  # The user's identity for the units and the switchboard.
+  mkdir -p "$MNT/var/lib/omarchy-cmed" "$MNT/etc/omarchy-cmed"
+  printf '%s\n' "$U" >"$MNT/var/lib/omarchy-cmed/user"
+  printf '%s\n' "$OMARCHY_CMED_REPO_VERSION" >"$MNT/var/lib/omarchy-cmed/overlay-version"
+  if [[ ! -f "$MNT/etc/omarchy-cmed/console.env" ]]; then
+    sed "s/^CMED_USER=.*/CMED_USER=$U/" "$SRC/etc/omarchy-cmed/console.env" >"$MNT/etc/omarchy-cmed/console.env"
+  else
+    sed -i "s/^CMED_USER=.*/CMED_USER=$U/" "$MNT/etc/omarchy-cmed/console.env"
+  fi
+  chmod 644 "$MNT/etc/omarchy-cmed/console.env" "$MNT/var/lib/omarchy-cmed/"*
+
+  # The base stick's own console and first boot must not compete with the
+  # session for DRM. Its console unit is masked rather than deleted: the base
+  # installer's tarkin-diag and tarkin-display still reference it by name, and a
+  # masked unit gives them a clear "masked" instead of a half-working start.
+  rm -f "$MNT/etc/systemd/system/multi-user.target.wants/tarkin-console.service"
+  rm -f "$MNT/etc/systemd/system/multi-user.target.wants/tarkin-firstboot.service"
+  rm -f "$MNT/etc/systemd/system/multi-user.target.wants/tarkin-smooth.service"
+  ln -sfn /dev/null "$MNT/etc/systemd/system/tarkin-console.service"
+
+  # tarkin-display chose between cage+foot, Hyprland and SDDM, and rewrote
+  # default.target and /etc/tarkin/display-owner to do it. Those three choices
+  # are now omarchy-desktop@ (the default), omarchy-console@ and nothing, so
+  # the switcher forwards to the overlay's own command. The base script is
+  # kept beside it (tarkin-desktop calls tarkin-display by name).
+  if [[ -f "$MNT/usr/local/bin/tarkin-display" && ! -e "$MNT/usr/local/bin/tarkin-display.base" ]]; then
+    mv "$MNT/usr/local/bin/tarkin-display" "$MNT/usr/local/bin/tarkin-display.base"
+    cat >"$MNT/usr/local/bin/tarkin-display" <<'EOF'
+#!/bin/bash
+# Replaced by omarchy-cmed: one desktop (Omarchy) and one recovery console.
+# hyprland -> the Omarchy session, terminal -> the cage+foot console.
+# The base installer's script is /usr/local/bin/tarkin-display.base.
+case "${1:-}" in
+  hyprland) exec omarchy-cmed display desktop ;;
+  terminal) exec omarchy-cmed display console ;;
+  xfce) echo "XFCE is not installed on this stick; use hyprland or terminal." >&2; exit 1 ;;
+  *) exec omarchy-cmed display "${@:-show}" ;;
+esac
+EOF
+    chmod 755 "$MNT/usr/local/bin/tarkin-display"
+  fi
+
+  # Enable exactly one display owner for this user.
+  WANTS="$MNT/etc/systemd/system/multi-user.target.wants"
+  mkdir -p "$WANTS"
+  ln -sfn "/etc/systemd/system/omarchy-desktop@.service" "$WANTS/omarchy-desktop@$U.service"
+  rm -f "$WANTS/omarchy-console@$U.service"
+
+  # A lingering user is what makes /run/user/<uid> and the user manager exist
+  # before the session connects to seatd (the base installer enables it too;
+  # Omarchy's first-login step assumes it as well).
+  mkdir -p "$MNT/var/lib/systemd/linger"
+  : >"$MNT/var/lib/systemd/linger/$U"
+
+  # The one-off first-boot hook (autostart entry shipped in overlay/root). It
+  # deletes itself when it has run; /etc/skel keeps a copy for new accounts.
+  # Hyprland does not run ~/.config/autostart, so it is also launched from the
+  # session wrapper (below, via CMED_FIRST_BOOT) - one of the two runs it, the
+  # marker makes that harmless.
+  install -D -m 644 "$SRC/etc/skel/.config/autostart/omarchy-cmed-first-boot.desktop" \
+    "$MNT/home/$U/.config/autostart/omarchy-cmed-first-boot.desktop" 2>/dev/null || true
+  chown -R "$UID_N:$UID_N" "$MNT/home/$U/.config/autostart" 2>/dev/null || true
+  install -D -m 644 "$SRC/etc/skel/.config/autostart/omarchy-cmed-first-boot.desktop" \
+    "$MNT/etc/skel/.config/autostart/omarchy-cmed-first-boot.desktop" 2>/dev/null || true
+
+  if ((${#changed[@]})); then
+    cmed_info "Installed/updated: ${changed[*]}"
+  else
+    cmed_info "Session files already up to date"
+  fi
+else
+  cmed_info "[dry-run] would install the session files and enable omarchy-desktop@$U"
+fi
+
+state_set SESSION_USER "$U"
+step_mark 06-session
