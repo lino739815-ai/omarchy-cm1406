@@ -132,6 +132,32 @@ check "boot-good unit present (internal disk boot order)" "test -f '$MNT/etc/sys
 check "stock kernel kept on the stick" "test -s '$MNT/var/lib/omarchy-cmed/stock-kernel.bin'" \
   "rerun step 05; without it a bad boot must be recovered from a PC"
 
+# Wi-Fi and the touchpad are the two pieces of this board that come from
+# ChromeOS's own firmware tree rather than from a package, so they are the two
+# that can be missing for a reason the user cannot see. The reference installer
+# (boot-arch-linux-on-CM1406) downloads the three MT7925 blobs when ChromeOS
+# does not ship them; here they are checked and named, because this step runs
+# with no network and cannot fetch anything.
+fw_dir="$MNT/usr/lib/firmware/updates/mediatek/mt7925"
+missing_fw=()
+for blob in WIFI_MT7925_PATCH_MCU_1_1_hdr.bin WIFI_RAM_CODE_MT7925_1_1.bin BT_RAM_CODE_MT7925_1_1_hdr.bin; do
+  [[ -s "$fw_dir/$blob" ]] || missing_fw+=("$blob")
+done
+if ((${#missing_fw[@]})); then
+  printf '  warn  Wi-Fi firmware incomplete in %s: %s\n' "$fw_dir" "${missing_fw[*]}"
+  printf '        fix: boot the stick once (its first boot runs on ChromeOS firmware), then\n'
+  printf '             copy the three files by hand, or run the base installer again with the\n'
+  printf '             network up: it downloads them from linux-firmware.\n'
+else
+  printf '  ok    Wi-Fi firmware present (MT7925, 3 blobs)\n'
+fi
+if [[ -x "$MNT/usr/local/libexec/tarkin/touchpad-bind" ]]; then
+  printf '  ok    touchpad rebind helper present\n'
+else
+  printf '  info  no touchpad rebind helper on the stick (the base installer ships one;\n'
+  printf '        the touchpad may stay on hid-generic until it is re-bound)\n'
+fi
+
 # Record what was verified, for the first boot and for support requests.
 if ((!FAILED)); then
   printf '%s\n' "$(date -u +%FT%TZ)" >"$MNT/var/lib/omarchy-cmed/completed"

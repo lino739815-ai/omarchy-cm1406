@@ -145,19 +145,41 @@ class InternalDiskInstall(unittest.TestCase):
                          {"rsync", "e2fsprogs", "vboot-utils", "gptfdisk"})
 
 
-    def test_new_kernel_slot_has_one_try_so_chromeos_can_take_over(self):
-        """A clone that does not boot must fall back by itself.
+    def test_new_kernel_slot_is_a_normal_bootable_slot(self):
+        """The firmware's rule, as boot-arch-linux-on-CM1406 established it.
 
-        cgpt marks a kernel slot successful before the firmware trusts it; if
-        the script marked KERN-C successful up front, a broken clone would
-        leave the machine with no fallback. The slot has to start unproven.
+        Its repair-boot.sh encodes what the firmware does with a kernel slot:
+
+            priority 0            -> skipped
+            successful=0, tries=0 -> considered bad
+            successful=0, tries>0 -> "every boot uses up a try, then the stick
+                                     stops booting"
+            successful=1          -> fine
+
+        So KERN-C must be written -S 1 -T 1, the same state ChromeOS's own
+        KERN-A/B carry (-S 1 -T 1 -P 15). Writing -S 0 -T 1 boots once and
+        then stops, which is not the "automatic fallback" it looks like.
         """
         text = (REPO / "overlay/root/usr/local/bin/cmed-install-emmc").read_text()
-        self.assertIn('-S 0 -T 1 -P "$prio"', text)
+        self.assertIn('-S 1 -T 1 -P "$prio"', text)
+        self.assertNotIn('-S 0 -T 1 -P "$prio"', text)
         self.assertNotIn('-S 1 -T 0 -P "$prio"', text)
-        # and the priority must clear every slot, not just KERN-A
+        # the priority must clear every slot, not just KERN-A
         self.assertIn("prio=$(( best + 1 ))", text)
         self.assertNotIn("a_prio", text)
+        # and the rule is written down next to the code that depends on it
+        self.assertIn("every boot uses up a try", text)
+
+    def test_boot_good_is_a_safety_net_not_the_mechanism(self):
+        """KERN-C is already successful; boot-good only re-asserts it.
+
+        The unit used to be the only thing marking the slot, which made the
+        clone depend on it running. It now confirms a state that is already
+        correct, so a broken boot-good cannot cost the boot.
+        """
+        script = (REPO / "overlay/root/usr/local/libexec/omarchy-cmed/boot-good").read_text()
+        self.assertIn("-S 1 -T 0", script)   # re-asserting = successful, no tries needed
+        self.assertIn("safety net", script)
 
     def test_root_is_found_by_partuuid_not_by_a_label(self):
         """LABEL=OMARCHY is only unique while one copy exists on the machine."""
@@ -504,6 +526,29 @@ class ReleaseConsistency(unittest.TestCase):
         self.assertIn("cmed_require_no_open_handles", safe)
         # and the message explains what to actually do
         self.assertIn("Ejecting it in the Files app is not enough", lib)
+
+
+    def test_going_back_to_omarchy_is_one_attribute_change(self):
+        """`chromeos` lowers KERN-C; `omarchy` must raise it again, cheaply.
+
+        Without it the only documented way back was re-running
+        cmed-install-emmc --copy, which rewrites a whole root filesystem to
+        change a priority. It must also re-mark the slot successful: a slot
+        left at successful=0 burns a try per boot and then stops booting.
+        """
+        text = (REPO / "overlay/root/usr/local/bin/omarchy-cmed").read_text()
+        self.assertIn("cmd_omarchy()", text)
+        self.assertIn("omarchy) cmd_omarchy", text)
+        body = text.split("cmd_omarchy() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn('-S 1 -T 1 -P "$prio"', body)
+        self.assertIn("futility vbutil_kernel --verify", body)  # never raise a broken kernel
+        # it must not copy: no rsync, no mkfs, no dd of a kernel
+        for forbidden in ("rsync", "mkfs", "dd if="):
+            self.assertNotIn(forbidden, body)
+        # the way back must not be described as "copy again"
+        chromeos = text.split("cmd_chromeos() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("omarchy-cmed omarchy", chromeos)
+        self.assertNotIn("cmed-install-emmc --copy  again", chromeos)
 
     def test_pacman_templates_cover_every_channel(self):
         # Omarchy's own aarch64 templates, for all three channels: the channel

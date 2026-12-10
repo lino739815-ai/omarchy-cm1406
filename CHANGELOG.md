@@ -81,6 +81,41 @@ Deux défauts que seule une exécution réelle pouvait révéler.
   l'éjection dans l'app Fichiers : le contrôle ne regardait que les montages.
   Il interroge maintenant `fuser` et nomme le processus fautif.
 
+### Aligné sur `boot-arch-linux-on-CM1406` après comparaison ligne à ligne
+
+Comparaison avec le projet de référence, dont les scripts encodent ce que le
+firmware fait réellement (ils ont été écrits contre la machine). Quatre
+corrections, dont une qui contredisait leur règle explicite.
+
+- **`KERN-C` était écrit `-S 0 -T 1`.** Le `repair-boot.sh` de référence dit
+  noir sur blanc ce que le firmware fait d'un tel emplacement : « successful=0
+  (tries=N): every boot uses up a try, then the stick stops booting ». Autrement
+  dit, le clone démarre **une fois** puis cesse de démarrer — l'inverse du repli
+  automatique que le commentaire prétendait obtenir. Leurs slots ChromeOS
+  portent `-S 1 -T 1 -P 15`, et c'est cet état qui est normal. `KERN-C` est donc
+  maintenant écrit `-S 1 -T 1`, et `boot-good` devient un filet de sécurité qui
+  réaffirme l'état au lieu d'être le seul mécanisme.
+- **`omarchy-cmed omarchy` ajouté.** Revenir à Omarchy après
+  `omarchy-cmed chromeos` demandait de relancer `cmed-install-emmc --copy`,
+  c'est-à-dire de recopier tout un système de fichiers pour changer une
+  priorité. C'est maintenant une seule commande, avec la vérification que le
+  noyau est toujours signable avant de le remettre en tête.
+- **Les signatures fantômes ne sont plus laissées en place.** `sgdisk --zap-all`
+  efface les GPT primaire et de secours mais pas les anciennes signatures de
+  système de fichiers là où les nouvelles partitions seront : `blkid` peut alors
+  voir un système de fichiers fantôme sur le `KERN-C` fraîchement créé. La
+  référence zérote ces plages à la main ; `--erase-chromeos` le fait maintenant
+  aussi, avant d'effacer la table.
+- **Détection des drapeaux firmware alignée.** Le projet de référence demande à
+  `crossystem` quels drapeaux il connaît (`dev_boot_external` sur firmware
+  récent, `dev_boot_usb` sur l'ancien) et pose tous ceux qui existent ; le mien
+  supposait `dev_boot_usb` et ne testait l'autre qu'en cas d'échec. Testé avec
+  les deux firmwares simulés.
+- **Contrôle du firmware Wi-Fi et du touchpad** ajouté à l'étape 08 : ce sont
+  les deux pièces qui viennent de l'arbre ChromeOS et non d'un paquet, donc les
+  deux qui peuvent manquer sans que rien ne le dise.
+
+
 ### Ce qui fonctionne, par conception et par test
 
 - **`cmed-install-emmc`** : le second temps, depuis la clé. Copie son noyau
@@ -128,7 +163,7 @@ Deux défauts que seule une exécution réelle pouvait révéler.
   intacte ; guide de récupération recopié sur la clé.
 - **`omarchy-cmed`** : `status`, `doctor`, `display desktop|console`,
   `gpu auto|off`, `hold show|set`, `update [--allow-kernel]`.
-- **`tests/`** : 60 tests sans matériel — syntaxe de tous les scripts, noms de
+- **`tests/`** : 62 tests sans matériel — syntaxe de tous les scripts, noms de
   partitions, détection USB sur un faux `/sys`, fichier d'état (permissions,
   suppression, reprise), sélection de l'utilisateur, analyse d'arguments
   d'`install.sh`, cohérence de la release (fichiers installés, unités,
