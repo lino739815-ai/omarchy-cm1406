@@ -58,6 +58,15 @@ l'installeur de base restent les siennes : répondez normalement, sauf pour le
 bureau — choisissez **aucun bureau** (`--no-desktop` est passé pour vous). Son
 Hyprland n'est pas souhaité sur une clé qui va faire tourner Omarchy.
 
+L'installeur de base **redemande lui-même quel disque effacer** (il liste les
+clés USB et attend le nom du disque, puis une deuxième confirmation). Ce n'est
+pas un doublon : c'est son propre garde-fou, et l'overlay ne peut pas répondre
+à sa place. Répondez `/dev/sda` — le même disque que dans votre commande.
+
+Si une clé à moitié écrite par une exécution précédente est branchée, il
+propose de **reprendre** : répondez `n` pour repartir de zéro sur la clé
+demandée.
+
 Si vous utilisez un clavier autre que `fr` (le défaut de l'installeur de base),
 dites-le-lui ; sinon la console de secours et le premier démarrage parlent la
 disposition `fr` :

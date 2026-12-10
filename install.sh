@@ -133,6 +133,12 @@ if [[ -n "$FRESH_DEV" ]]; then
   dev="$FRESH_DEV"
   [[ "$dev" == /dev/* ]] || dev="/dev/$dev"
   cmed_require_safe_usb "$dev"
+  # The base installer's go.sh does not take --fresh as an argument: it starts
+  # a fresh install by default, and only offers to resume when a half-written
+  # stick from an earlier run is plugged in (answer "n" there). Saying so now
+  # beats an "Unknown argument" two steps later.
+  cmed_info "Base installer: $dev is erased and installed on. If it offers to resume an"
+  cmed_info "  earlier install, answer no (n) to start on this stick instead."
 elif [[ "${CMED_OVERLAY_ONLY:-0}" == 1 ]]; then
   mode=overlay
   for d in $(cmed_usb_disks); do
@@ -185,8 +191,9 @@ run_base() {
     dir="/var/tmp/omarchy-cmed/base-custom"
   fi
   [[ -f "$dir/install.sh" ]] || cmed_die "$dir/install.sh is missing."
-  cmed_info "Running the base installer: sudo bash $dir/install.sh --no-desktop $dev"
+  cmed_info "Running the base installer: sudo bash $dir/install.sh --no-desktop"
   cmed_info "  (--no-desktop: Omarchy replaces its Hyprland; its own installer prompts are still its own)"
+  cmed_info "  (it asks which disk to erase: answer with $dev)"
   # --no-desktop skips the base installer's Hyprland/Mali first boot: the
   # overlay installs Omarchy's session instead. -wm none is implicit then.
   if ((DO_DRY_RUN)); then
@@ -202,7 +209,15 @@ run_base() {
     [[ -r "$CMED_PASSWORD_FILE" ]] || cmed_die "CMED_PASSWORD_FILE=$CMED_PASSWORD_FILE is not readable."
     envs+=("TARKIN_PASSWORD_FILE=$CMED_PASSWORD_FILE")
   fi
-  ( cd "$dir" && exec env "${envs[@]}" bash install.sh --no-desktop "${PASSTHRU[@]}" "$dev" )
+  # The disk is NOT an argument to the base installer's install.sh: its go.sh
+  # wrapper picks the stick itself (it lists the USB disks, prompts for one,
+  # then appends "$DEV" when it execs install-usb.sh). Passing the device here
+  # handed install-usb.sh two devices and it died with
+  #   [-] Unknown argument: /dev/sda
+  # before touching anything. --fresh would be a second cause of the same
+  # message (go.sh does not accept it as an argument either), so it is not
+  # forwarded.
+  ( cd "$dir" && exec env "${envs[@]}" bash install.sh --no-desktop "${PASSTHRU[@]}" )
 }
 
 # --- overlay half -------------------------------------------------------------

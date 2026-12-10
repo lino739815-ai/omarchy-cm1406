@@ -467,6 +467,44 @@ class ReleaseConsistency(unittest.TestCase):
         step = (REPO / "install/overlay/steps/06-session.sh").read_text()
         self.assertIn("/etc/pam.d/greetd", step)
 
+
+    def test_the_base_installer_is_not_given_the_disk_as_an_argument(self):
+        """install.sh (go.sh) picks the stick itself; passing it kills the run.
+
+        go.sh lists the USB disks, prompts, and appends "$DEV" when it execs
+        install-usb.sh. Handing it the device as well made install-usb.sh see
+        two devices and die with "[-] Unknown argument: /dev/sda" before
+        touching anything. --fresh has the same problem (go.sh has no such
+        option) so it must not be forwarded either.
+        """
+        text = (REPO / "install.sh").read_text()
+        # the real invocation: no device, no --fresh on the command line
+        m = re.search(r'exec env "\$\{envs\[@\]\}" bash install\.sh(.*)', text)
+        self.assertIsNotNone(m, "the base installer invocation is missing")
+        called = m.group(1)
+        self.assertNotIn('"$dev"', called)
+        self.assertNotIn('"${PASSTHRU[@]}" "$dev"', called)
+        self.assertNotIn("--fresh", called)
+        # and the user is told which disk to answer with
+        self.assertIn("it asks which disk to erase", text)
+
+    def test_a_stick_held_open_by_chromeos_is_refused(self):
+        """Ejecting in the Files app does not close the handles ChromeOS keeps.
+
+        The real run failed with "/dev/sda is in use ... process 4106 (chromeos)
+        has a file open on /dev/sda2" after the stick had been ejected. Being
+        mounted is not the only way a stick is busy, so the check now asks
+        fuser, and says which process holds it.
+        """
+        lib = (REPO / "lib/common.sh").read_text()
+        self.assertIn("cmed_require_no_open_handles", lib)
+        self.assertIn('fuser -m "$p"', lib)
+        # called from the one place that decides whether a disk may be written
+        safe = lib.split("cmed_require_safe_usb() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("cmed_require_no_open_handles", safe)
+        # and the message explains what to actually do
+        self.assertIn("Ejecting it in the Files app is not enough", lib)
+
     def test_pacman_templates_cover_every_channel(self):
         # Omarchy's own aarch64 templates, for all three channels: the channel
         # is a setting, and a missing one makes the overlay refuse a channel

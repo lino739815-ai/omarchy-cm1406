@@ -65,6 +65,22 @@ Six défauts de plus, dont trois qui auraient cassé le clone sur la machine :
   réglage global du firmware : s'il avait été refusé, `KERN-C` ne serait jamais
   essayé. Il est maintenant posé, relu, et signalé s'il ne vaut pas 0.
 
+### Corrigé après le premier essai sur la machine
+
+Deux défauts que seule une exécution réelle pouvait révéler.
+
+- **`install.sh --fresh` mourait avant de toucher la clé**, avec
+  `[-] Unknown argument: /dev/sda`. La cause : l'installeur de base n'accepte
+  pas le disque en argument. Son `go.sh` liste les clés USB, demande laquelle
+  effacer, puis ajoute lui-même `$DEV` en lançant `install-usb.sh` ; en le
+  passant aussi, `install-usb.sh` voyait deux disques et refusait. `--fresh`
+  n'est pas une option de `go.sh` non plus : il n'est plus transmis, et
+  `install.sh` prévient qu'il faut répondre `n` si une reprise est proposée.
+- **Une clé « éjectée » mais encore tenue ouverte était acceptée.** ChromeOS
+  garde `/dev/sda2` ouvert (processus 4106, « has a file open ») après
+  l'éjection dans l'app Fichiers : le contrôle ne regardait que les montages.
+  Il interroge maintenant `fuser` et nomme le processus fautif.
+
 ### Ce qui fonctionne, par conception et par test
 
 - **`cmed-install-emmc`** : le second temps, depuis la clé. Copie son noyau
@@ -112,7 +128,7 @@ Six défauts de plus, dont trois qui auraient cassé le clone sur la machine :
   intacte ; guide de récupération recopié sur la clé.
 - **`omarchy-cmed`** : `status`, `doctor`, `display desktop|console`,
   `gpu auto|off`, `hold show|set`, `update [--allow-kernel]`.
-- **`tests/`** : 58 tests sans matériel — syntaxe de tous les scripts, noms de
+- **`tests/`** : 60 tests sans matériel — syntaxe de tous les scripts, noms de
   partitions, détection USB sur un faux `/sys`, fichier d'état (permissions,
   suppression, reprise), sélection de l'utilisateur, analyse d'arguments
   d'`install.sh`, cohérence de la release (fichiers installés, unités,
