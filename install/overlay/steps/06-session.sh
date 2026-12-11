@@ -99,11 +99,61 @@ EOF
     chmod 755 "$MNT/usr/local/bin/tarkin-display"
   fi
 
+  # seatd hands the seat to a client whose user is in the "seat" group (or
+  # root). The base installer does add its user to that group, but nothing in
+  # Omarchy 4.6.0 does (its setup grants no group at all), and this overlay
+  # keeps whatever account the stick has. A stick whose account was recreated,
+  # or a user added later, would come up with no seat: Hyprland starts and dies
+  # with "could not open seat", which looks exactly like a broken GPU. Verify
+  # it here, once, instead of debugging it on a black screen.
+  seat_gid="$(awk -F: '$1 == "seat" {print $3}' "$MNT/etc/group")"
+  if [[ -z "$seat_gid" ]]; then
+    # No seat group on the stick: seatd allows root only, and the session is
+    # not root. Create it with the id seatd's package would use.
+    printf 'seat:x:986:\n' >>"$MNT/etc/group"
+    seat_gid=986
+    if [[ ! -f "$MNT/etc/gshadow" ]] || ! grep -q '^seat:' "$MNT/etc/gshadow"; then
+      printf 'seat:!::%s\n' "$U" >>"$MNT/etc/gshadow" 2>/dev/null || true
+    fi
+    cmed_warn "No 'seat' group on the stick: created it (gid $seat_gid)."
+  fi
+  # Return 0/1 and never anything else, so `set -e` cannot turn the check
+  # itself into the failure it is looking for.
+  in_seat() {
+    local primary=""
+    primary="$(awk -F: -v u="$U" '$1 == u {print $4}' "$MNT/etc/passwd" 2>/dev/null || true)"
+    [[ "$primary" == "$seat_gid" ]] && return 0
+    awk -F: -v g="$seat_gid" -v u="$U" '
+      $3 == g { n = split($4, a, ","); for (i = 1; i <= n; i++) if (a[i] == u) found = 1 }
+      END { exit !found }' "$MNT/etc/group" 2>/dev/null
+    return $?
+  }
+  if in_seat; then
+    cmed_info "$U is in the seat group (seatd will hand it the seat)"
+  else
+    # The same edit usermod -aG seat would make, without needing the stick's
+    # usermod to run against a bind-mounted /etc.
+    awk -F: -v g="$seat_gid" -v u="$U" 'BEGIN{FS=OFS=":"} $3 == g { if ($4 == "") $4 = u; else if ("," $4 "," !~ "," u ",") $4 = $4 "," u } {print}' \
+      "$MNT/etc/group" >"$MNT/etc/group.cmed" && mv "$MNT/etc/group.cmed" "$MNT/etc/group"
+    chmod 644 "$MNT/etc/group"
+    if in_seat; then
+      cmed_warn "$U was not in the seat group: added (without it, seatd refuses the session)."
+    else
+      cmed_die "Could not add $U to the seat group in $MNT/etc/group; the session would never get a seat."
+    fi
+  fi
+
   # PAMName=omarchy-login is a service file Omarchy ships; a stick that somehow
   # lacks it would start the session and fail to authenticate it, which looks
   # like a black screen. Say so now, not then.
   [[ -f "$MNT/etc/pam.d/omarchy-login" ]] ||
     cmed_warn "/etc/pam.d/omarchy-login is missing (omarchy-settings did not install): the session would not get a logind session."
+  # omarchy-login includes the greetd stack, and pam_systemd records the
+  # session type from login-session.env. A missing pam.d/greetd makes the
+  # stack fail closed: no session at all.
+  if [[ -f "$MNT/etc/pam.d/omarchy-login" && ! -f "$MNT/etc/pam.d/greetd" ]]; then
+    cmed_warn "/etc/pam.d/greetd is missing: omarchy-login includes it, so the session would fail to open. Install greetd on the stick."
+  fi
 
   # Enable exactly one display owner for this user.
   WANTS="$MNT/etc/systemd/system/multi-user.target.wants"

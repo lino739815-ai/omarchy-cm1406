@@ -2,11 +2,18 @@
 # Runs late in every boot FROM THE INTERNAL DISK (root on ROOT-C).
 #
 # ChromeOS's firmware boots a kernel slot with priority/tries/successful
-# attributes: a slot that does not mark itself successful loses its tries and
-# the firmware falls back to the next slot. cmed-install-emmc writes KERN-C
-# with tries=0 successful=0; this script marks it successful with priority
-# above ChromeOS's, once the system is actually up. Without it, every boot
-# would look like a failed one and the machine would drift back to ChromeOS.
+# attributes, and the rule (established by boot-arch-linux-on-CM1406 and
+# encoded in its repair-boot.sh) is:
+#
+#   priority 0            -> the slot is skipped
+#   successful=0, tries=0 -> the slot is considered bad
+#   successful=0, tries>0 -> every boot uses up a try, then it stops booting
+#   successful=1          -> a normal, bootable slot
+#
+# cmed-install-emmc already writes KERN-C with -S 1 -T 1 -P above every slot,
+# so this unit is a safety net, not the main mechanism: it re-asserts the
+# state (and raises the priority again if a ChromeOS update moved it) once the
+# system is really up.
 #
 # It is a no-op when running from the stick: the stick is not booted by the
 # internal disk's boot order, and must not touch it.
@@ -25,7 +32,18 @@ root_src="$(findmnt -no SOURCE / 2>/dev/null || true)"
 root_disk="$(lsblk -no PKNAME "$root_src" 2>/dev/null | head -1 || true)"
 [[ "/dev/${root_disk:-}" == "$disk" ]] || exit 0
 
-kern_c="$(blkid -L KERN-C 2>/dev/null || true)"
+# By PARTLABEL, never by filesystem label: a ChromeOS kernel slot is a raw
+# vboot blob with no filesystem at all, so `blkid -L KERN-C` finds nothing on
+# a real disk and this script would silently do nothing - leaving KERN-C
+# unmarked, losing its single try, and dropping the machine back to ChromeOS
+# after one boot. The same mistake was already fixed in cmed-install-emmc.
+# The name lives in the GPT, which is what the firmware goes by too.
+kern_c=""
+for p in "$disk"?*; do
+  [[ -b "$p" ]] || continue
+  [[ "$(blkid -s PARTLABEL -o value "$p" 2>/dev/null || true)" == "KERN-C" ]] &&
+    { kern_c="$p"; break; }
+done
 [[ -n "$kern_c" && "$kern_c" == "$disk"* ]] || exit 0
 
 command -v cgpt >/dev/null 2>&1 || { echo "cmed-boot-good: cgpt missing, boot order unchanged" >&2; exit 0; }
@@ -45,6 +63,6 @@ prio=$(( best + 1 ))
 if cgpt add -i "$n" -S 1 -T 0 -P "$prio" "$disk" 2>/dev/null; then
   echo "cmed-boot-good: KERN-C (partition $n) successful, priority $prio" >&2
 else
-  echo "cmed-boot-good: cgpt could not mark KERN-C successful; the firmware may fall back to ChromeOS" >&2
+  echo "cmed-boot-good: cgpt could not mark KERN-C successful; the slot may lose its tries and stop booting" >&2
   exit 1
 fi

@@ -90,12 +90,33 @@ réserve les numéros, pas l'espace. Deux issues :
 Le script refuse aussi une reconstruction qui ne gagnerait pas d'espace, et il
 refuse `sgdisk` absent (paquet `gptfdisk`, installé sur la clé).
 
+## La règle du firmware pour un emplacement noyau
+
+Établie par `boot-arch-linux-on-CM1406` (son `repair-boot.sh` la vérifie et la
+répare), et c'est elle qui dicte les valeurs que ces scripts écrivent :
+
+| `priority` | `successful` | `tries` | Ce que le firmware fait |
+|---|---|---|---|
+| 0 | — | — | ignore l'emplacement |
+| >0 | 0 | 0 | considère le noyau comme défectueux |
+| >0 | 0 | >0 | **chaque démarrage consomme un essai, puis cesse de démarrer** |
+| >0 | 1 | — | emplacement normal |
+
+Les emplacements ChromeOS portent `-S 1 -T 1 -P 15`. `KERN-C` est donc écrit de
+la même façon : marqué réussi, priorité au-dessus des autres. Un emplacement
+laissé « non prouvé » ne retombe pas sur ChromeOS, il **meurt** au bout de ses
+essais.
+
 ## Retour en arrière
 
 - **Si ChromeOS est encore là** (mode par défaut) : `sudo omarchy-cmed chromeos`,
   puis redémarrer. La commande abaisse `KERN-C` à la priorité 0 ; le firmware
   démarre `KERN-A`/`KERN-B`. Elle refuse si `KERN-C` est le seul emplacement
   amorçable.
+- **Pour revenir à Omarchy ensuite** : `sudo omarchy-cmed omarchy`. C'est
+  l'inverse exact — `KERN-C` remonte au-dessus de tous les emplacements et est
+  marqué réussi (`-S 1 -T 1`). Aucune copie n'est refaite : c'est un changement
+  d'attribut GPT, pas une réinstallation.
   > L'écran développeur **n'offre pas** de choix de noyau : il n'y a pas de
   > « menu du firmware » où l'on sélectionnerait ChromeOS.
 - **Si ChromeOS a été effacé** : `omarchy-cmed chromeos` refuse et le dit. Deux

@@ -125,6 +125,27 @@ cmed_require_safe_usb() {
         cmed_die "$p is mounted. Eject the stick in the Files app, then retry."
     done
   fi
+  cmed_require_no_open_handles "$dev"
+}
+
+# A mounted filesystem is not the only way a stick is busy. ChromeOS's Files
+# app (and its thumbnailer, and Android's media provider) keep a partition OPEN
+# after the user "ejects" it, and the wipe then fails half way. fuser is what
+# says which process holds it; when fuser is absent the check is skipped rather
+# than guessed at.
+cmed_require_no_open_handles() {
+  local dev="$1" p pid found=""
+  command -v fuser >/dev/null 2>&1 || return 0
+  for p in "$dev" "$dev"?*; do
+    [[ -b "$p" ]] || continue
+    # fuser prints "  /dev/sda2:  4106 4200"; keep only the pids.
+    pid="$(fuser -m "$p" 2>/dev/null | sed 's/^[^:]*://' | tr -s ' \n' '  ' | sed 's/^ //;s/ $//')"
+    [[ -z "$pid" ]] && continue
+    found+="$(basename "$p") -> process $pid; "
+    cmed_warn "$p is still open by process $pid"
+  done
+  [[ -z "$found" ]] && return 0
+  cmed_die "The stick is still in use ($found). Ejecting it in the Files app is not enough: close the Files window, then reopen and eject the stick, or reboot ChromeOS and run this first. Nothing was changed."
 }
 
 # Internet, as the CM1406 installer checks it: an HTTPS HEAD on a small file.

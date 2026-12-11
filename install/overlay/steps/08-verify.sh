@@ -83,6 +83,27 @@ check "base console disabled" "test ! -e '$MNT/etc/systemd/system/multi-user.tar
   "remove that symlink from the stick"
 check "seatd drops its VT requirement" "grep -q SEATD_VTBOUND=0 '$MNT/etc/systemd/system/seatd.service.d/novt.conf'" \
   "rerun step 06"
+# seatd only hands the seat to a user in the "seat" group. Without it Hyprland
+# starts and dies ("could not open seat"), which is indistinguishable from a
+# GPU failure - the single most confusing way for this install to break.
+seat_member() {
+  local gid primary
+  gid="$(awk -F: '$1 == "seat" {print $3}' "$MNT/etc/group")"
+  [[ -n "$gid" ]] || return 1
+  primary="$(awk -F: -v u="$U" '$1 == u {print $4}' "$MNT/etc/passwd")"
+  [[ "$primary" == "$gid" ]] && return 0
+  awk -F: -v g="$gid" -v u="$U" '
+    $3 == g { n = split($4, a, ","); for (i = 1; i <= n; i++) if (a[i] == u) found = 1 }
+    END { exit !found }' "$MNT/etc/group"
+}
+check "user $U is in the seat group (seatd hands out the seat)" "seat_member" \
+  "rerun step 06, or: usermod -aG seat $U inside the stick"
+check "PAM service omarchy-login and its greetd stack exist" \
+  "test -f '$MNT/etc/pam.d/omarchy-login' && test -f '$MNT/etc/pam.d/greetd'" \
+  "install omarchy-settings and greetd, then rerun step 06 (a missing include fails the session closed)"
+check "PAM reads the session-type file omarchy-login points at" \
+  "test -f '$MNT/usr/share/omarchy/default/splash/login-session.env'" \
+  "omarchy-settings did not install its tree; the session would not be recorded as Wayland"
 check "session wrapper is executable" "test -x '$MNT/usr/local/bin/cmed-omarchy-session'" \
   "rerun step 06"
 # The hold, as pacman itself resolves it (not as the file looks): Omarchy
@@ -110,6 +131,32 @@ check "boot-good unit present (internal disk boot order)" "test -f '$MNT/etc/sys
   "rerun step 06"
 check "stock kernel kept on the stick" "test -s '$MNT/var/lib/omarchy-cmed/stock-kernel.bin'" \
   "rerun step 05; without it a bad boot must be recovered from a PC"
+
+# Wi-Fi and the touchpad are the two pieces of this board that come from
+# ChromeOS's own firmware tree rather than from a package, so they are the two
+# that can be missing for a reason the user cannot see. The reference installer
+# (boot-arch-linux-on-CM1406) downloads the three MT7925 blobs when ChromeOS
+# does not ship them; here they are checked and named, because this step runs
+# with no network and cannot fetch anything.
+fw_dir="$MNT/usr/lib/firmware/updates/mediatek/mt7925"
+missing_fw=()
+for blob in WIFI_MT7925_PATCH_MCU_1_1_hdr.bin WIFI_RAM_CODE_MT7925_1_1.bin BT_RAM_CODE_MT7925_1_1_hdr.bin; do
+  [[ -s "$fw_dir/$blob" ]] || missing_fw+=("$blob")
+done
+if ((${#missing_fw[@]})); then
+  printf '  warn  Wi-Fi firmware incomplete in %s: %s\n' "$fw_dir" "${missing_fw[*]}"
+  printf '        fix: boot the stick once (its first boot runs on ChromeOS firmware), then\n'
+  printf '             copy the three files by hand, or run the base installer again with the\n'
+  printf '             network up: it downloads them from linux-firmware.\n'
+else
+  printf '  ok    Wi-Fi firmware present (MT7925, 3 blobs)\n'
+fi
+if [[ -x "$MNT/usr/local/libexec/tarkin/touchpad-bind" ]]; then
+  printf '  ok    touchpad rebind helper present\n'
+else
+  printf '  info  no touchpad rebind helper on the stick (the base installer ships one;\n'
+  printf '        the touchpad may stay on hid-generic until it is re-bound)\n'
+fi
 
 # Record what was verified, for the first boot and for support requests.
 if ((!FAILED)); then

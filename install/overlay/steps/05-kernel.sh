@@ -93,15 +93,32 @@ cmed_info "Kernel written and verified on $KERN (flags 0, devkeys, VT-less comma
 # managed Chromebook can refuse it, and the boot instructions say what to do
 # then (Ctrl+U at the developer screen is the same flag).
 if command -v crossystem >/dev/null 2>&1; then
-  flag=dev_boot_usb
-  crossystem "$flag" >/dev/null 2>&1 || flag=dev_boot_external
-  crossystem "$flag=1" >/dev/null 2>&1 || true
+  # Newer firmware calls it dev_boot_external, older ones dev_boot_usb, and
+  # which one exists is not something to guess: ask crossystem about both and
+  # set every name it knows, the way boot-arch-linux-on-CM1406's
+  # tarkin_usb_boot_flags/tarkin_enable_usb_boot do. Setting the one the
+  # firmware does not have is a silent no-op; setting only the wrong one is
+  # the failure this avoids.
+  flags=()
+  for f in dev_boot_external dev_boot_usb; do
+    crossystem "$f" >/dev/null 2>&1 && flags+=("$f")
+  done
+  if ((${#flags[@]} == 0)); then
+    cmed_warn "crossystem knows neither dev_boot_external nor dev_boot_usb: cannot check USB boot."
+  else
+    for f in "${flags[@]}"; do
+      crossystem "$f=1" >/dev/null 2>&1 || true
+    done
+  fi
   crossystem dev_boot_signed_only=0 >/dev/null 2>&1 || true
-  usb_boot="$(crossystem "$flag" 2>/dev/null || echo unknown)"
+  usb_boot=""
+  for f in "${flags[@]}"; do
+    usb_boot+="$f=$(crossystem "$f" 2>/dev/null || echo unknown) "
+  done
   signed_only="$(crossystem dev_boot_signed_only 2>/dev/null || echo unknown)"
-  cmed_info "USB boot: $flag=$usb_boot, dev_boot_signed_only=$signed_only"
-  if [[ "$usb_boot" != 1 ]]; then
-    cmed_warn "ChromeOS did not accept $flag=1. The stick still boots with Ctrl+U at the developer screen;"
+  cmed_info "USB boot: ${usb_boot:-unknown}dev_boot_signed_only=$signed_only"
+  if ((${#flags[@]})) && [[ "$(crossystem "${flags[0]}" 2>/dev/null || echo 0)" != 1 ]]; then
+    cmed_warn "ChromeOS did not accept ${flags[0]}=1. The stick still boots with Ctrl+U at the developer screen;"
     cmed_warn "a managed Chromebook can refuse USB boot entirely (the base installer would have hit the same wall)."
   fi
 fi

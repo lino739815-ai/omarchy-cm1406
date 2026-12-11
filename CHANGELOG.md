@@ -31,6 +31,91 @@ fausse dans la documentation :
   Il n'y a pas de menu de ce genre. `omarchy-cmed chromeos` a été ajouté, et il
   refuse quand `KERN-C` est le seul emplacement amorçable.
 
+### Corrigé après un second audit, fichier par fichier
+
+Six défauts de plus, dont trois qui auraient cassé le clone sur la machine :
+
+- **`boot-good` ne trouvait jamais `KERN-C`.** Il utilisait encore `blkid -L`
+  sur une partition noyau (donc sans système de fichiers) : la recherche
+  échouait, le script sortait en silence avec le code 0, et `KERN-C` n'était
+  jamais marqué réussi. Il perdait son unique essai et le firmware revenait à
+  ChromeOS **au deuxième démarrage**. Désormais par `PARTLABEL`, et vérifié par
+  un test qui exécute la fonction sur un disque simulé.
+- **`--erase-chromeos` gardait les numéros de partition de l'ancienne table.**
+  `kern_c_no` valait 6 (position de `KERN-C` sur un disque ChromeOS) ; après la
+  reconstruction, `KERN-C` est la partition 1. Le `cgpt add` final aurait donc
+  réglé l'ordre de démarrage sur une partition qui n'est plus le noyau. Les
+  numéros sont maintenant relus dans la table reconstruite, et leur adjacence
+  revérifiée.
+- **Le clone ne recevait pas l'unité `boot-good`.** `cmed-install-emmc` la
+  copiait depuis `/usr/local/libexec/omarchy-cmed/boot-good.service`, où elle
+  n'existe pas (elle est dans `/etc/systemd/system`). Le disque interne se
+  serait donc installé **sans** le mécanisme qui empêche le retour à ChromeOS.
+- **Le plan affirmait « le disque n'est pas repartitionné » même avec
+  `--erase-chromeos`**, et l'écran final promettait encore « retour à ChromeOS »
+  après l'avoir effacé. Les deux textes distinguent maintenant les deux modes.
+- **L'utilisateur n'était pas garanti d'être dans le groupe `seat`.** `seatd`
+  ne donne le siège qu'aux membres de ce groupe ; rien dans Omarchy 4.6.0 ne
+  l'accorde (l'installeur de base le fait, lui). Sans lui, Hyprland démarre et
+  meurt sur « could not open seat », ce qui ressemble exactement à une panne
+  GPU. L'étape 06 le vérifie et corrige, l'étape 08 échoue si ce n'est pas le
+  cas.
+- **`crossystem dev_boot_signed_only=0` n'était pas reposé** par
+  `cmed-install-emmc` (seule l'étape 05 le faisait, pour la clé). C'est un
+  réglage global du firmware : s'il avait été refusé, `KERN-C` ne serait jamais
+  essayé. Il est maintenant posé, relu, et signalé s'il ne vaut pas 0.
+
+### Corrigé après le premier essai sur la machine
+
+Deux défauts que seule une exécution réelle pouvait révéler.
+
+- **`install.sh --fresh` mourait avant de toucher la clé**, avec
+  `[-] Unknown argument: /dev/sda`. La cause : l'installeur de base n'accepte
+  pas le disque en argument. Son `go.sh` liste les clés USB, demande laquelle
+  effacer, puis ajoute lui-même `$DEV` en lançant `install-usb.sh` ; en le
+  passant aussi, `install-usb.sh` voyait deux disques et refusait. `--fresh`
+  n'est pas une option de `go.sh` non plus : il n'est plus transmis, et
+  `install.sh` prévient qu'il faut répondre `n` si une reprise est proposée.
+- **Une clé « éjectée » mais encore tenue ouverte était acceptée.** ChromeOS
+  garde `/dev/sda2` ouvert (processus 4106, « has a file open ») après
+  l'éjection dans l'app Fichiers : le contrôle ne regardait que les montages.
+  Il interroge maintenant `fuser` et nomme le processus fautif.
+
+### Aligné sur `boot-arch-linux-on-CM1406` après comparaison ligne à ligne
+
+Comparaison avec le projet de référence, dont les scripts encodent ce que le
+firmware fait réellement (ils ont été écrits contre la machine). Quatre
+corrections, dont une qui contredisait leur règle explicite.
+
+- **`KERN-C` était écrit `-S 0 -T 1`.** Le `repair-boot.sh` de référence dit
+  noir sur blanc ce que le firmware fait d'un tel emplacement : « successful=0
+  (tries=N): every boot uses up a try, then the stick stops booting ». Autrement
+  dit, le clone démarre **une fois** puis cesse de démarrer — l'inverse du repli
+  automatique que le commentaire prétendait obtenir. Leurs slots ChromeOS
+  portent `-S 1 -T 1 -P 15`, et c'est cet état qui est normal. `KERN-C` est donc
+  maintenant écrit `-S 1 -T 1`, et `boot-good` devient un filet de sécurité qui
+  réaffirme l'état au lieu d'être le seul mécanisme.
+- **`omarchy-cmed omarchy` ajouté.** Revenir à Omarchy après
+  `omarchy-cmed chromeos` demandait de relancer `cmed-install-emmc --copy`,
+  c'est-à-dire de recopier tout un système de fichiers pour changer une
+  priorité. C'est maintenant une seule commande, avec la vérification que le
+  noyau est toujours signable avant de le remettre en tête.
+- **Les signatures fantômes ne sont plus laissées en place.** `sgdisk --zap-all`
+  efface les GPT primaire et de secours mais pas les anciennes signatures de
+  système de fichiers là où les nouvelles partitions seront : `blkid` peut alors
+  voir un système de fichiers fantôme sur le `KERN-C` fraîchement créé. La
+  référence zérote ces plages à la main ; `--erase-chromeos` le fait maintenant
+  aussi, avant d'effacer la table.
+- **Détection des drapeaux firmware alignée.** Le projet de référence demande à
+  `crossystem` quels drapeaux il connaît (`dev_boot_external` sur firmware
+  récent, `dev_boot_usb` sur l'ancien) et pose tous ceux qui existent ; le mien
+  supposait `dev_boot_usb` et ne testait l'autre qu'en cas d'échec. Testé avec
+  les deux firmwares simulés.
+- **Contrôle du firmware Wi-Fi et du touchpad** ajouté à l'étape 08 : ce sont
+  les deux pièces qui viennent de l'arbre ChromeOS et non d'un paquet, donc les
+  deux qui peuvent manquer sans que rien ne le dise.
+
+
 ### Ce qui fonctionne, par conception et par test
 
 - **`cmed-install-emmc`** : le second temps, depuis la clé. Copie son noyau
@@ -78,7 +163,7 @@ fausse dans la documentation :
   intacte ; guide de récupération recopié sur la clé.
 - **`omarchy-cmed`** : `status`, `doctor`, `display desktop|console`,
   `gpu auto|off`, `hold show|set`, `update [--allow-kernel]`.
-- **`tests/`** : 52 tests sans matériel — syntaxe de tous les scripts, noms de
+- **`tests/`** : 62 tests sans matériel — syntaxe de tous les scripts, noms de
   partitions, détection USB sur un faux `/sys`, fichier d'état (permissions,
   suppression, reprise), sélection de l'utilisateur, analyse d'arguments
   d'`install.sh`, cohérence de la release (fichiers installés, unités,
