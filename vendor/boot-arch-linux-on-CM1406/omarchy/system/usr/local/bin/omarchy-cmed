@@ -1,0 +1,408 @@
+#!/bin/bash
+# omarchy-cmed: the CM1406's own switchboard, the counterpart of the base
+# installer's tarkin-display / tarkin-diag / tarkin-update.
+#
+#   omarchy-cmed status           what is running, on which kernel, with which GPU
+#   omarchy-cmed display [MODE]   show or set the next boot: desktop | console
+#   omarchy-cmed gpu [auto|off]   use the Mali userspace or plain llvmpipe
+#   omarchy-cmed update           pacman -Syu, then the Omarchy update, then the
+#                                 hold list, then the boot files (see docs)
+#   omarchy-cmed chromeos         make ChromeOS the thing that boots again
+#   omarchy-cmed omarchy          and back: Omarchy in front again (no copy)
+#   omarchy-cmed doctor           check the pieces this overlay installs
+#
+# Everything here is idempotent and safe to run from the recovery console.
+set -u
+PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin
+STATE_DIR=/var/lib/omarchy-cmed
+CONSOLE_ENV=/etc/omarchy-cmed/console.env
+SYSTEMD=/etc/systemd/system
+
+say()  { printf '%s\n' "$*"; }
+warn() { printf '[!] %s\n' "$*" >&2; }
+die()  { printf '[-] %s\n' "$*" >&2; exit 1; }
+need_root() { [[ ${EUID:-$(id -u)} -eq 0 ]] || exec sudo -- "$0" "$@"; }
+
+user_name() {
+  local u
+  u="$(cat "$STATE_DIR/user" 2>/dev/null || true)"
+  [[ -n "$u" ]] || u="$(awk -F: '$3 >= 1000 && $3 < 60000 {print $1; exit}' /etc/passwd)"
+  printf '%s\n' "${u:-alarm}"
+}
+
+# Which kernel slot the firmware will pick, as cgpt reports it.
+boot_order_summary() {
+  local disk p row out=""
+  disk="$(cat "$STATE_DIR/internal-disk" 2>/dev/null || true)"
+  [[ -n "$disk" && -b "$disk" ]] || { printf 'from the stick (no internal disk copied)'; return 0; }
+  command -v cgpt >/dev/null 2>&1 || { printf 'cgpt missing'; return 0; }
+  for p in "$disk"?*; do
+    [[ -b "$p" ]] || continue
+    local lab; lab="$(blkid -s PARTLABEL -o value "$p" 2>/dev/null || true)"
+    case "$lab" in KERN-*) ;; *) continue ;; esac
+    row="$(cgpt show -i "${p##*[!0-9]}" "$disk" 2>/dev/null || true)"
+    out+="${out:+, }$lab prio=$(sed -n 's/^ *priority *//p' <<<"$row" | head -1)"
+    if [[ "$(sed -n 's/^ *successful *//p' <<<"$row" | head -1)" == 1 ]]; then
+      out+=" successful"
+    else
+      out+=" tries=$(sed -n 's/^ *tries *//p' <<<"$row" | head -1)"
+    fi
+  done
+  printf '%s' "${out:-unknown}"
+}
+
+cmd_status() {
+  local u; u="$(user_name)"
+  say "omarchy-cmed status"
+  say "  kernel      : $(uname -r)"
+  say "  boot order  : $(boot_order_summary)"
+  # What the firmware will actually do with the clone: priority 0 is "skip",
+  # successful=0 burns a try per boot. Both are one command away from fixed.
+  if [[ -z "$(cat "$STATE_DIR/chromeos-erased" 2>/dev/null)" ]]; then
+    say "  switch      : omarchy-cmed chromeos (ChromeOS) / omarchy-cmed omarchy (back)"
+  fi
+  [[ -e "$STATE_DIR/chromeos-erased" ]] &&
+    say "  ChromeOS    : erased (this disk is Omarchy's alone; recovery image to restore it)"
+  if [[ -r /var/lib/omarchy-cmed/internal-disk ]]; then
+    say "  running from: internal disk $(cat /var/lib/omarchy-cmed/internal-disk) (cloned $(cat /var/lib/omarchy-cmed/cloned-at 2>/dev/null || echo '?'))"
+  else
+    say "  running from: the USB stick"
+  fi
+  say "  session     : omarchy-desktop@$u.service = $(systemctl is-active "omarchy-desktop@$u.service" 2>/dev/null || echo inactive), $(systemctl is-enabled "omarchy-desktop@$u.service" 2>/dev/null || echo not-enabled)"
+  say "  console     : omarchy-console@$u.service = $(systemctl is-active "omarchy-console@$u.service" 2>/dev/null || echo inactive)"
+  say "  seatd       : $(systemctl is-active seatd.service 2>/dev/null || echo unknown), SEATD_VTBOUND=$(systemctl show -p Environment --value seatd.service 2>/dev/null | tr ' ' '\n' | sed -n 's/^SEATD_VTBOUND=//p' | tail -1)"
+  say "  GPU         : $(journalctl -b -o cat -u "omarchy-desktop@$u.service" 2>/dev/null | sed -n 's/^cmed-omarchy-session: //p' | tail -1 | sed 's/, exec .*//')"
+  say "  display     : $(cat "$CONSOLE_ENV" 2>/dev/null | tr '\n' ' ')"
+  if [[ -e /etc/omarchy-cmed/gpu-off ]]; then
+    say "  Mali userspace: disabled (omarchy-cmed gpu off -> llvmpipe)"
+  else
+    say "  Mali userspace: $( [[ -x /usr/local/bin/hyprland-mali ]] && printf 'hyprland-mali (tarkin)' || ([[ -f /usr/local/lib/cmed-gpu/mali/libmali.so.0.54.1 ]] && printf 'libmali shim (cmed-gpu)' || printf 'none (llvmpipe)'))"
+  fi
+  say "  Omarchy     : $(pacman -Q omarchy 2>/dev/null || echo 'not installed'), channel $(omarchy_channel || echo unknown)"
+  say "  overlay     : $(cat "$STATE_DIR/overlay-version" 2>/dev/null || echo unknown), finished $(cat "$STATE_DIR/completed" 2>/dev/null || echo '?')"
+  say "  holds       : $(grep -E '^(HoldPkg|IgnorePkg)' /etc/pacman.conf 2>/dev/null | sed 's/^/ /' | tr '\n' ';')"
+  # What pacman itself resolves is the truth; the file above is where it lives.
+  say "  pacman sees : IgnorePkg = $(pacman-conf IgnorePkg 2>/dev/null || echo '?')"
+}
+
+# What /etc/omarchy-cmed/console.env is for: the session wrapper and the
+# console unit read it to know who the desktop belongs to, and the display
+# switch records there which of the two owns the next boot.
+write_console_env() {
+  local mode="$1" tmp
+  mkdir -p /etc/omarchy-cmed
+  tmp="$(mktemp /etc/omarchy-cmed/.console.env.XXXXXX)"
+  {
+    printf 'CMED_DISPLAY=%s\n' "$mode"
+    printf 'CMED_USER=%s\n' "$(user_name)"
+  } >"$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$CONSOLE_ENV"
+}
+
+cmd_display() {
+  local mode="${1:-show}" u; u="$(user_name)"
+  case "$mode" in
+    show)
+      say "$(cat "$CONSOLE_ENV" 2>/dev/null || echo 'CMED_DISPLAY=desktop (default)')"
+      return 0 ;;
+    desktop|console) ;;
+    *) die "omarchy-cmed display [desktop|console]" ;;
+  esac
+  need_root "$@"
+  mkdir -p "$SYSTEMD/multi-user.target.wants"
+  case "$mode" in
+    desktop)
+      write_console_env desktop
+      systemctl daemon-reload
+      systemctl enable "omarchy-desktop@$u.service" >/dev/null 2>&1 || die "could not enable omarchy-desktop@$u"
+      systemctl disable "omarchy-console@$u.service" >/dev/null 2>&1 || true
+      say "Next boot: Omarchy (omarchy-desktop@$u)."
+      ;;
+    console)
+      write_console_env console
+      systemctl daemon-reload
+      systemctl enable "omarchy-console@$u.service" >/dev/null 2>&1 || die "could not enable omarchy-console@$u"
+      systemctl disable "omarchy-desktop@$u.service" >/dev/null 2>&1 || true
+      say "Next boot: the recovery console (cage + foot)."
+      say "Back to Omarchy: omarchy-cmed display desktop, then reboot."
+      ;;
+  esac
+  say "Reboot to apply: sudo reboot"
+}
+
+cmd_gpu() {
+  local mode="${1:-show}"
+  case "$mode" in
+    show)
+      if [[ -e /etc/omarchy-cmed/gpu-off ]]; then say "gpu: off (llvmpipe)"; else say "gpu: auto (use the Mali userspace when present)"; fi
+      return 0 ;;
+    auto) need_root "$@"; rm -f /etc/omarchy-cmed/gpu-off; say "gpu: auto. Reboot or log out to apply." ;;
+    off)  need_root "$@"; mkdir -p /etc/omarchy-cmed; : >/etc/omarchy-cmed/gpu-off; say "gpu: off (llvmpipe). Reboot or log out to apply." ;;
+    *) die "omarchy-cmed gpu [auto|off]" ;;
+  esac
+}
+
+# Put the internal disk back on ChromeOS, from Omarchy itself.
+#
+# There is no kernel picker at the firmware's developer screen: it boots the
+# highest-priority kernel slot, which after cmed-install-emmc is KERN-C. Going
+# back therefore means lowering KERN-C below ChromeOS's slots - and this is the
+# one command a person is most likely to need in a hurry, so it has to work
+# without a stick and without knowing cgpt.
+cmd_chromeos() {
+  local disk kern_c n best=0 p pr
+  local target="${CMED_CHROMEOS_DISK:-$(cat "$STATE_DIR/internal-disk" 2>/dev/null || true)}"
+  [[ -n "$target" && -b "$target" ]] ||
+    die "This does not look like a system cloned from the stick (/var/lib/omarchy-cmed/internal-disk is missing)."
+  [[ -e "$STATE_DIR/chromeos-erased" ]] &&
+    die "ChromeOS was erased when this disk was set up (--erase-chromeos): there is no ChromeOS left to boot. Bring it back with the official recovery image, or restore the partition table saved at $STATE_DIR/gpt-before.bin with: sgdisk --load-backup=... $target"
+  need_root "$@"
+  disk="$target"
+  command -v cgpt >/dev/null 2>&1 || die "cgpt is missing: it came with the stick's vboot-utils."
+  for p in "$disk"?*; do
+    [[ -b "$p" ]] || continue
+    [[ "$(blkid -s PARTLABEL -o value "$p" 2>/dev/null || true)" == "KERN-C" ]] && { kern_c="$p"; break; }
+  done
+  [[ -n "${kern_c:-}" ]] || die "KERN-C not found on $disk."
+
+  # Same rule the firmware uses, in reverse: every other kernel slot's priority
+  # stays as it is, KERN-C goes to 0 with no tries and no "successful". The
+  # firmware then picks the best of KERN-A/B.
+  for p in "$disk"?*; do
+    [[ -b "$p" ]] || continue
+    [[ "$p" == "$kern_c" ]] && continue
+    pr="$(cgpt show -i "${p##*[!0-9]}" -P "$disk" 2>/dev/null || echo 0)"
+    (( pr > best )) && best=$pr
+  done
+  # If every other slot is empty, KERN-C *is* the machine's only system: there
+  # is nothing to fall back to, and lowering it would leave a machine that boots
+  # nothing. ChromeOS recovery is then the only way back, so say no.
+  (( best > 0 )) || die "Every other kernel slot on $disk is empty: KERN-C is the only thing this machine can boot. Refusing to disable it. Restore ChromeOS with the recovery image first (docs/INTERNE.md)."
+  if command -v futility >/dev/null 2>&1; then
+    for p in "$disk"?*; do
+      [[ -b "$p" ]] || continue
+      [[ "$p" == "$kern_c" ]] && continue
+      case "$(blkid -s PARTLABEL -o value "$p" 2>/dev/null || true)" in
+        KERN-A|KERN-B)
+          futility vbutil_kernel --verify "$p" >/dev/null 2>&1 ||
+            warn "$(basename "$p") does not verify as a bootable kernel; ChromeOS may not start from it."
+          ;;
+      esac
+    done
+  fi
+  n="${kern_c##*[!0-9]}"
+  cgpt add -i "$n" -S 0 -T 0 -P 0 "$disk" ||
+    die "cgpt could not lower KERN-C (partition $n on $disk). Nothing changed."
+  say "ChromeOS is the default boot again: KERN-C (partition $n) is now priority 0,"
+  say "which is the value the firmware reads as 'skip this kernel'."
+  say "Reboot, and ChromeOS starts. Omarchy is still on the disk, untouched: to come"
+  say "back to it, run  sudo omarchy-cmed omarchy  (from ChromeOS, boot the stick and"
+  say "run it there: the same command works, it only moves the priority back)."
+}
+
+# The boot path the base installer owns: replacing any of these with a newer
+# Arch Linux ARM package produces a kernel whose modules live in another
+# directory than the one the repacked ChromeOS kernel boots with.
+HOLD_PKGS=(linux-aarch64 linux-aarch64-headers linux-firmware mkinitcpio busybox)
+
+# The Omarchy package channel this stick follows. Omarchy owns /etc/pacman.conf
+# and renders its own template into it; reading the channel from the file is
+# the only answer that stays true after `omarchy update` or a channel switch.
+omarchy_channel() {
+  sed -n 's|.*pkgs\.omarchy\.org/\(stable\|rc\|edge\)/.*|\1|p' /etc/pacman.conf 2>/dev/null | head -1
+}
+
+cmd_hold() {
+  need_root "$@"
+  local mode="${1:-show}" line
+  line="${HOLD_PKGS[*]}"
+  case "$mode" in
+    show) grep -nE '^(HoldPkg|IgnorePkg)' /etc/pacman.conf || say "nothing held (expected: IgnorePkg = $line)" ;;
+    set)
+      [[ -f /etc/pacman.conf ]] || die "/etc/pacman.conf is missing."
+      cp -a /etc/pacman.conf "/etc/pacman.conf.before-omarchy-cmed.$(date +%s)"
+      if grep -q '^IgnorePkg' /etc/pacman.conf; then
+        # Keep other holds the file may carry; add this one once.
+        if grep -q '^IgnorePkg.*linux-aarch64' /etc/pacman.conf; then
+          sed -i "s|^IgnorePkg.*|IgnorePkg   = $line|" /etc/pacman.conf
+        else
+          sed -i "s|^IgnorePkg.*|& $line|" /etc/pacman.conf
+        fi
+      else
+        sed -i "/^\[options\]/a IgnorePkg   = $line" /etc/pacman.conf
+      fi
+      grep -q "^IgnorePkg.*linux-aarch64" /etc/pacman.conf || die "Could not write IgnorePkg."
+      say "Held: $line"
+      say "To take a newer kernel later: omarchy-cmed update --allow-kernel (or edit IgnorePkg)" ;;
+    *) die "omarchy-cmed hold [show|set]" ;;
+  esac
+}
+
+cmd_update() {
+  need_root "$@"
+  local allow_kernel=0
+  [[ "${1:-}" == "--allow-kernel" ]] && allow_kernel=1
+  local u; u="$(user_name)"
+
+  if ((allow_kernel)); then
+    warn "Kernel updates are allowed: the next boot may use a kernel whose modules do not match the repacked ChromeOS boot image."
+  fi
+
+  say "== Omarchy update (it runs pacman itself)"
+  if ((allow_kernel)); then
+    # `omarchy update` drives its own pipeline, so the only machine-specific
+    # bit is the kernel hold: lift it for this transaction and put the file
+    # back whatever happens (omarchy may rewrite it in between, which is fine:
+    # the hold is re-applied below from HOLD_PKGS).
+    cp -a /etc/pacman.conf /etc/pacman.conf.before-allow-kernel
+    sed -i '/^IgnorePkg.*linux-aarch64/d' /etc/pacman.conf
+    trap 'mv -f /etc/pacman.conf.before-allow-kernel /etc/pacman.conf' EXIT
+  fi
+  if command -v omarchy >/dev/null 2>&1; then
+    sudo -u "$u" -H env PATH="/usr/local/bin:/usr/bin:/bin" omarchy update -y || warn "omarchy update reported problems."
+  else
+    warn "omarchy is not installed; nothing to update."
+    pacman -Syu --noconfirm || warn "pacman reported problems."
+  fi
+  if ((!allow_kernel)); then
+    # Omarchy renders its own channel template over pacman.conf during an
+    # update, which drops the hold. Put it back, then say what pacman sees.
+    cmd_hold set >/dev/null
+    say "boot path held: ${HOLD_PKGS[*]}"
+  fi
+
+  say "== Omarchy's system setup again (idempotent; sees the real hardware)"
+  if command -v omarchy >/dev/null 2>&1; then
+    # apply system rewrites pacman.conf too: the hold is restored after it.
+    OMARCHY_FIRST_INSTALL=0 omarchy apply system --install-user "$u" --upgrade 2>/dev/null ||
+      OMARCHY_FIRST_INSTALL=0 omarchy apply system --install-user "$u" ||
+      warn "omarchy apply system reported problems."
+    if ((!allow_kernel)); then cmd_hold set >/dev/null; fi
+  fi
+
+  say "== boot files"
+  if [[ "$(uname -r)" == *-cros* ]]; then
+    say "ChromeOS kernel: the boot image on the stick's kernel partition is independent of pacman;"
+    say "nothing to rebuild. The modules the running kernel uses are the base installer's, still on disk."
+  else
+    warn "Non-ChromeOS kernel: rebuild the initramfs with mkinitcpio -P; bootloader files are not managed here."
+  fi
+  say "Done. Reboot after a kernel or session change; the rest applies immediately."
+}
+
+cmd_doctor() {
+  local u rc=0; u="$(user_name)"
+  check() { if eval "$2" >/dev/null 2>&1; then say "  ok    $1"; else say "  FAIL  $1"; rc=1; fi; }
+  say "omarchy-cmed doctor"
+  check "omarchy installed" 'pacman -Q omarchy'
+  check "omarchy-settings installed" 'pacman -Q omarchy-settings'
+  check "hyprland installed" 'command -v Hyprland'
+  check "uwsm installed" 'command -v uwsm'
+  check "seatd running" 'systemctl is-active seatd'
+  check "seatd has SEATD_VTBOUND=0" 'systemctl show -p Environment --value seatd | grep -q SEATD_VTBOUND=0'
+  check "session unit enabled" "systemctl is-enabled omarchy-desktop@$u"
+  check "session unit not failed" "! systemctl is-failed omarchy-desktop@$u"
+  check "session wrapper present" 'test -x /usr/local/bin/cmed-omarchy-session'
+  check "user $u has a home" "test -d /home/$u"
+  check "user $u in wheel" "id -nG $u | tr ' ' '\n' | grep -qx wheel"
+  check "pacman holds the boot path" 'grep -qE "^IgnorePkg.*linux-aarch64" /etc/pacman.conf'
+  if [[ "$(uname -r)" == *-cros* ]]; then
+    check "kernel modules present for $(uname -r)" "test -d /usr/lib/modules/$(uname -r)/kernel"
+    if [[ -e /etc/omarchy-cmed/gpu-off ]]; then
+      say "  ok    GPU forced to llvmpipe (omarchy-cmed gpu off)"
+    else
+      check "ChromeOS Mali userspace or launcher present" 'test -x /usr/local/bin/hyprland-mali -o -f /usr/local/lib/cmed-gpu/mali/libmali.so.0.54.1'
+    fi
+  fi
+  say
+  [[ $rc -eq 0 ]] && say "All checks passed." || warn "Some checks failed; the journal of the session unit is the next place to look: journalctl -b -u omarchy-desktop@$u"
+  return $rc
+}
+
+# Put Omarchy back in front, without copying anything again.
+#
+# The counterpart of `chromeos`. The firmware boots the highest-priority kernel
+# slot, so "come back to Omarchy" is one cgpt attribute change - not another
+# 15-minute copy. `cmed-install-emmc --copy` would also work, but rewriting a
+# whole root filesystem to change a priority is the kind of thing that makes
+# people afraid of the command that saves them.
+cmd_omarchy() {
+  local disk kern_c n prio=1 p pr
+  local target="${CMED_CHROMEOS_DISK:-$(cat "$STATE_DIR/internal-disk" 2>/dev/null || true)}"
+  [[ -n "$target" && -b "$target" ]] ||
+    die "This does not look like a system cloned from the stick (/var/lib/omarchy-cmed/internal-disk is missing)."
+  need_root "$@"
+  disk="$target"
+  command -v cgpt >/dev/null 2>&1 || die "cgpt is missing: it came with the stick's vboot-utils."
+  for p in "$disk"?*; do
+    [[ -b "$p" ]] || continue
+    [[ "$(blkid -s PARTLABEL -o value "$p" 2>/dev/null || true)" == "KERN-C" ]] && { kern_c="$p"; break; }
+  done
+  [[ -n "${kern_c:-}" ]] || die "KERN-C not found on $disk (was this disk made by --erase-chromeos? then ChromeOS is gone and Omarchy never left)."
+  # The kernel must still be a verifiable devsigned image, or raising its
+  # priority only replaces one unbootable machine with another.
+  if command -v futility >/dev/null 2>&1; then
+    futility vbutil_kernel --verify "$kern_c" >/dev/null 2>&1 ||
+      die "KERN-C on $disk does not verify as a bootable kernel. Run cmed-install-emmc from the stick instead of raising it."
+  fi
+  # Above every other slot: the same rule cmed-install-emmc uses.
+  for p in "$disk"?*; do
+    [[ -b "$p" ]] || continue
+    [[ "$p" == "$kern_c" ]] && continue
+    pr="$(cgpt show -i "${p##*[!0-9]}" -P "$disk" 2>/dev/null || echo 0)"
+    (( pr > prio )) && prio=$pr
+  done
+  prio=$(( prio + 1 ))
+  n="${kern_c##*[!0-9]}"
+  # -S 1 -T 1: a slot that is not marked successful burns a try per boot and
+  # then stops booting (the firmware rule repair-boot.sh in
+  # boot-arch-linux-on-CM1406 documents). Marking it successful is what makes
+  # it a normal slot.
+  cgpt add -i "$n" -S 1 -T 1 -P "$prio" "$disk" ||
+    die "cgpt could not raise KERN-C (partition $n on $disk). Nothing changed."
+  say "Omarchy is the default boot again: KERN-C (partition $n) priority $prio, marked successful."
+  say "Reboot to start it. To go back to ChromeOS: sudo omarchy-cmed chromeos"
+}
+
+# What actually got installed, and from where. The question "which Omarchy is
+# this, and does its package set still match the release" is the first one a
+# user asks months later, and the answer has to be on the machine, offline.
+cmd_payload() {
+  local v chan commit overlay
+  v="$(cat /var/lib/omarchy-cmed/omarchy-version 2>/dev/null || echo '?')"
+  overlay="$(cat /var/lib/omarchy-cmed/overlay-version 2>/dev/null || echo '?')"
+  # The channel is the one the repository URL names; pacman.conf holds it.
+  chan="$(sed -n 's|^Server = .*/(stable|rc|edge)/.*|\1|p' /etc/pacman.conf 2>/dev/null | head -n 1)"
+  [[ -n "$chan" ]] || chan="$(sed -n 's|^Include = .*mirrorlist-\(.*\)$|\1|p' /etc/pacman.conf 2>/dev/null | head -n 1)"
+  commit="$(pacman -Qq omarchy 2>/dev/null && pacman -Qi omarchy 2>/dev/null | sed -n 's/^Version *: *//p' | head -n 1)"
+  [[ -n "$commit" ]] || commit="not installed"
+  say "omarchy-cmed    $overlay"
+  say "Omarchy         $v"
+  say "channel         ${chan:-?}"
+  say "package version $commit"
+  say
+  say "boot path held: $(pacman-conf IgnorePkg 2>/dev/null || echo '?')"
+  if [[ -f /etc/pacman.conf ]] && ! grep -q '^IgnorePkg' /etc/pacman.conf; then
+    warn "IgnorePkg is not in /etc/pacman.conf: the next pacman -Syu can replace the ChromeOS kernel."
+  fi
+  if [[ -f /var/log/omarchy-install.log ]]; then
+    say
+    say "install log    /var/log/omarchy-install.log ($(wc -l </var/log/omarchy-install.log) lines)"
+  fi
+}
+
+cmd="${1:-status}"
+shift || true
+case "$cmd" in
+  status) cmd_status ;;
+  display) cmd_display "$@" ;;
+  gpu) cmd_gpu "$@" ;;
+  hold) cmd_hold "$@" ;;
+  chromeos) cmd_chromeos "$@" ;;
+  omarchy) cmd_omarchy "$@" ;;
+  update) cmd_update "$@" ;;
+  doctor) cmd_doctor ;;
+  payload) cmd_payload ;;
+  *) die "Usage: omarchy-cmed status|display|gpu|hold|update|doctor|chromeos|omarchy|payload" ;;
+esac

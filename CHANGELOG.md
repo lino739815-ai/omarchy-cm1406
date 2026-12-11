@@ -4,6 +4,63 @@ Les versions suivent le dépôt (`VERSION`), pas Omarchy ni l'installeur de base
 `versions.env` dit quel Omarchy et quel `boot-arch-linux-on-CM1406` chaque
 version de l'overlay cible.
 
+## Non publié — l'installeur de référence entre dans le dépôt
+
+Ce qui a changé, et pourquoi : la version précédente **enveloppait**
+`boot-arch-linux-on-CM1406` (elle le téléchargeait, puis le lançait via
+`install.sh`). Une enveloppe ajoute un chemin de plus entre l'utilisateur et le
+code qui démarre, et ce chemin a produit `Unknown argument: /dev/sda` de façon
+répétée : `go.sh` ajoute lui-même `"$DEV"`, l'enveloppe le passait aussi, et
+`install-usb.sh` recevait deux disques.
+
+L'enveloppe est supprimée. `vendor/boot-arch-linux-on-CM1406/` contient la
+v1.65 complète, sous sa licence MIT (`ORIGINE.md` dit d'où elle vient). C'est
+elle qui s'exécute, et **aucun code du dépôt ne lui ajoute d'argument**.
+
+### Ce qui est modifié dans l'installeur de référence
+
+Deux endroits, tous deux signalés `omarchy-cmed:` dans le fichier :
+
+- **l'étape des paquets** — à la place de `pacman -S … cage foot nano`,
+  `omarchy/install-omarchy.sh` installe le jeu de paquets d'Omarchy pour
+  aarch64, `omarchy-settings` et `omarchy`, puis lance `omarchy apply system
+  --first-install` ;
+- **l'étape de session** — à la place de `enable_unit tarkin-console.service`,
+  `omarchy/20-session.sh` installe `omarchy-desktop@<utilisateur>.service`,
+  règle seatd sans VT, ajoute l'utilisateur au groupe `seat` et réapplique la
+  retenue `IgnorePkg` qu'`omarchy-apply-pacman` efface.
+
+Le reste — noyau repacké avec les clefs de développement, `wipe_old_signatures`,
+`cgpt -S 1 -T 1 -P 15`, `root=PARTUUID=%U/PARTNROFF=1`, relecture md5 — est
+celui de la v1.65, octet pour octet. C'est cette séquence qui démarre sur cet
+appareil ; la réécrire n'aurait aucune raison d'être meilleure que l'original.
+
+### Le piège que l'enveloppe ne pouvait pas voir
+
+`in_chroot` appelle `unshare … chroot … env -i`. **Rien** ne traverse : ni
+variable, ni chemin de l'hôte. Le payload doit donc être un dossier à chemin
+fixe, copié dans la cible. C'est pour ça que `install.sh` le dépose dans
+`/var/tmp/omarchy-cmed-payload` (à côté du `WORK` de l'installeur) et que
+`install-usb.sh` le recopie sous `$MNT` au moment des paquets.
+
+### Corrigé en chemin
+
+- `CMED_OMARCHY_VERSION` était utilisée sans être définie : `set -u` aurait
+  arrêté `install.sh` à la troisième ligne. Elle est maintenant lue dans
+  `vendor/…/omarchy/OMARCHY_VERSION`, donc la version affichée, la version
+  écrite sur la clé et celle que pacman installe ne peuvent plus diverger.
+- Le mode `both` aurait installé Omarchy deux fois (une par l'installeur, une
+  par l'overlay). Il ne l'installe plus qu'une fois.
+- `omarchy-cmed payload` dit ce qui est installé, depuis quel canal, à quelle
+  version, et si la retenue du noyau tient toujours.
+
+### Tests
+
+72 (contre 62). Les dix nouveaux verrouillent l'architecture : la licence et la
+provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
+démarrage est intacte, il n'y a que deux points de modification, et le release
+ne télécharge plus l'installeur de base.
+
 ## v0.1.0 — première version publiable
 
 Rien de tout cela n'a encore été exécuté sur un CM1406 : voir la section « État »

@@ -44,37 +44,34 @@ BASE_ARCHIVE="${CMED_BASE_ARCHIVE:-}"
 
 usage() {
   cat <<'USAGE'
-Usage: sudo bash install.sh [options] [--] [EXTRA ARGS FOR THE BASE INSTALLER]
+Usage: sudo bash install.sh [options]
 
 Runs everything from ChromeOS developer mode (VT2, Ctrl+Alt+Refresh, user
-chronos, sudo). Plugs in a USB stick, ends with an Omarchy CM1406 stick.
+chronos, sudo). Plug in a USB stick; it ends up an Omarchy CM1406 stick.
 
 Modes:
-  (default)          Look at the USB sticks. A stick already made by
-                     boot-arch-linux-on-CM1406 gets Omarchy installed on it
-                     (fast: keeps its Wi-Fi, its user and its kernel modules).
-                     No stick -> the wizard offers --fresh.
-  --fresh /dev/sdX   Make the base stick from scratch, then install Omarchy.
-                     ERASES /dev/sdX.
-  --base             Stop after the base stick (Omarchy is not installed).
-  --overlay          Only install Omarchy on an existing stick (same as default).
+  --fresh /dev/sdX   Make the stick from scratch, with Omarchy on it.
+                     ERASES /dev/sdX. This is the normal path.
+  (default)          A stick already made by boot-arch-linux-on-CM1406, before
+                     Omarchy existed: Omarchy is installed on it without
+                     rewriting it (keeps its Wi-Fi, its user, its kernel).
+  --base             Write the stick but stop before the desktop (no Omarchy).
+  --overlay          Same as the default: Omarchy onto an existing stick.
   --list             List USB disks and exit.
-  --dry-run          Show the plan for both halves; download and write nothing.
+  --dry-run          Show the plan; download and write nothing.
   -h, --help         This help.
 
 Environment:
-  CMED_BASE_ARCHIVE=/path/to/boot-arch-linux-on-CM1406-v1.65.tar.gz
-                     The base installer release to run for --fresh, instead of
-                     downloading it (useful with no network or a local copy).
   CMED_PASSWORD_FILE=FILE   non-interactive: the user's password is line 1 of
-                     FILE (passed to the base installer as its own
-                     TARKIN_PASSWORD_FILE; keep the file root-only).
+                     FILE (passed to the installer as TARKIN_PASSWORD_FILE).
   FORCE_BOARD=1      skip the google,tarkin check (tests only).
 
-The base installer is codebutnotnerd/boot-arch-linux-on-CM1406 (MIT), pinned to
-the release named in versions.env. Its prompts are its own; answers given here
-(SDDM, desktop, ...) should stay at "no desktop" because the overlay installs
-Omarchy on top.
+What runs is the reference installer itself (codebutnotnerd/boot-arch-linux-on-
+CM1406, MIT), copied into this release under vendor/. Its boot sequence is
+unchanged; only the two steps that would have installed Arch's desktop are
+replaced, by Omarchy. It keeps its own prompts: when it asks which disk to
+erase, answer with the same device you passed to --fresh. Answer "no" (n) if it
+offers to resume an old install you do not want.
 USAGE
 }
 
@@ -137,8 +134,9 @@ if [[ -n "$FRESH_DEV" ]]; then
   # a fresh install by default, and only offers to resume when a half-written
   # stick from an earlier run is plugged in (answer "n" there). Saying so now
   # beats an "Unknown argument" two steps later.
-  cmed_info "Base installer: $dev is erased and installed on. If it offers to resume an"
-  cmed_info "  earlier install, answer no (n) to start on this stick instead."
+  cmed_info "Installer: $dev will be erased and installed on."
+  cmed_info "  It asks which disk itself: answer $dev."
+  cmed_info "  If it offers to resume an earlier install, answer no (n) to start on this stick instead."
 elif [[ "${CMED_OVERLAY_ONLY:-0}" == 1 ]]; then
   mode=overlay
   for d in $(cmed_usb_disks); do
@@ -164,60 +162,85 @@ cmed_info "omarchy-cm1406 v$OMARCHY_CMED_REPO_VERSION   Omarchy v$CMED_OMARCHY_V
 cmed_info "  stick : $dev"
 cmed_info "  mode  : $mode"
 
-# --- base half: the pinned boot-arch-linux-on-CM1406 installer ---------------
+# --- the stick itself: the vendored boot-arch-linux-on-CM1406 installer ------
+#
+# This is the code that boots on this machine, and it is here, in the release,
+# not downloaded and wrapped. Its own sequence (repack the ChromeOS kernel with
+# the devkeys, wipe_old_signatures, cgpt -S 1 -T 1 -P 15, root=PARTUUID=%U/
+# PARTNROFF=1) is what the firmware accepts; the only things this release
+# changes inside it are the two places that mention Arch:
+#
+#   - the package step installs Omarchy (install-omarchy.sh) instead of
+#     wpa_supplicant/cage/foot/nano;
+#   - the session step installs Omarchy's session (install-session.sh) instead
+#     of enabling tarkin-console.
+#
+# Everything else is upstream, byte for byte, and says so in
+# vendor/boot-arch-linux-on-CM1406/ORIGINE.md.
 
 run_base() {
-  local dir archive
+  local dir="$CMED_ROOT/vendor/boot-arch-linux-on-CM1406"
+
+  # CMED_BASE_ARCHIVE used to let a user point at their own copy of the base
+  # installer. It is refused rather than ignored: this release only works with
+  # its vendored copy, whose boot sequence is the one that was tested, and
+  # silently using a different one is how a support session becomes guesswork.
   if [[ -n "$BASE_ARCHIVE" ]]; then
-    archive="$BASE_ARCHIVE"
-  else
-    dir="/var/tmp/omarchy-cmed/base-v$CMED_BASE_VERSION"
-    archive="$dir/CM1406.tar.gz"
-    if [[ ! -f "$dir/install.sh" ]]; then
-      mkdir -p "$dir"
-      cmed_require_network
-      cmed_info "Downloading boot-arch-linux-on-CM1406 v$CMED_BASE_VERSION"
-      local url="https://github.com/codebutnotnerd/boot-arch-linux-on-CM1406-asus-without-using-ssh/archive/refs/tags/v$CMED_BASE_VERSION.tar.gz"
-      cmed_fetch_resumable "$url" "$archive" || cmed_die "Could not download the base installer ($url)."
-      bsdtar -xf "$archive" -C "$dir" --strip-components=1 ||
-        cmed_die "Could not unpack $archive."
-    fi
+    cmed_die "CMED_BASE_ARCHIVE is no longer used: this release runs its own vendored copy (vendor/boot-arch-linux-on-CM1406), which is the sequence that was tested on the machine. Unset the variable and run the same command."
   fi
-  if [[ -n "$BASE_ARCHIVE" ]]; then
-    [[ -f "$archive" ]] || cmed_die "CMED_BASE_ARCHIVE=$archive does not exist."
-    mkdir -p "/var/tmp/omarchy-cmed/base-custom"
-    bsdtar -xf "$archive" -C "/var/tmp/omarchy-cmed/base-custom" --strip-components=1 ||
-      cmed_die "CMED_BASE_ARCHIVE must be the release's source .tar.gz."
-    dir="/var/tmp/omarchy-cmed/base-custom"
-  fi
-  [[ -f "$dir/install.sh" ]] || cmed_die "$dir/install.sh is missing."
-  cmed_info "Running the base installer: sudo bash $dir/install.sh --no-desktop"
-  cmed_info "  (--no-desktop: Omarchy replaces its Hyprland; its own installer prompts are still its own)"
+
+  [[ -f "$dir/install.sh" ]] ||
+    cmed_die "The vendored base installer is missing ($dir/install.sh). This release is incomplete: do not continue."
+  [[ -f "$dir/install/go.sh" ]] ||
+    cmed_die "The vendored base installer is incomplete ($dir/install/go.sh)."
+
+  # From here on the release's own files are read from a directory that does
+  # not move, so a reboot or a resume finds them again.
+  local stage="/var/tmp/omarchy-cmed/base-omarchy"
+  rm -rf "$stage"; mkdir -p "$stage"
+  cp -a "$dir/." "$stage/"
+
+  cmed_info "Running the Omarchy installer: sudo bash $stage/install.sh --no-desktop"
+  cmed_info "  (the reference installer's own boot sequence, with Omarchy in place of Arch)"
   cmed_info "  (it asks which disk to erase: answer with $dev)"
-  # --no-desktop skips the base installer's Hyprland/Mali first boot: the
-  # overlay installs Omarchy's session instead. -wm none is implicit then.
+
+  # The payload: every file the two hooks need. It has to be a directory at a
+  # fixed path, not variables: the reference installer calls in_chroot, which
+  # runs `env -i`, so nothing survives into the chroot.
+  #
+  # It is placed next to the reference installer's own work (/var/tmp, its
+  # WORK), and install-usb.sh copies it under $MNT at the package step, which
+  # is the only place that can reach the stick's filesystem.
+  local payload=/var/tmp/omarchy-cmed-payload
+  rm -rf "$payload"; mkdir -p "$payload"
+  cp -a "$dir/omarchy/." "$payload/"
+  printf '%s\n' "$CMED_OMARCHY_VERSION" >"$payload/OMARCHY_VERSION"
+  printf '%s\n' "$CMED_OMARCHY_CHANNEL" >"$payload/OMARCHY_CHANNEL"
+  printf '%s\n' "alarm" >"$payload/INSTALL_USER"
+  printf '%s\n' "$OMARCHY_CMED_REPO_VERSION" >"$payload/OVERLAY_VERSION"
+  chmod -R a+rX "$payload"
+
   if ((DO_DRY_RUN)); then
-    cmed_info "[dry-run] would run: bash $dir/install.sh --no-desktop --dry-run $dev"
-    ( cd "$dir" && env CONFIRM_ERASE="$dev" bash install/install-usb.sh --dry-run --no-desktop "$dev" ) ||
-      cmed_warn "The base installer's dry run reported something (see above)."
+    cmed_info "[dry-run] would run: bash $stage/install.sh --no-desktop --dry-run"
+    ( cd "$stage" && env CONFIRM_ERASE="$dev" \
+        bash install/install-usb.sh --dry-run --no-desktop "$dev" ) ||
+      cmed_warn "The installer's dry run reported something (see above)."
     return 0
   fi
-  # The base installer's own non-interactive switches are passed through as the
-  # environment it documents, never as new command-line inventions of ours.
+
   local -a envs=("CONFIRM_ERASE=$dev")
   if [[ -n "${CMED_PASSWORD_FILE:-}" ]]; then
-    [[ -r "$CMED_PASSWORD_FILE" ]] || cmed_die "CMED_PASSWORD_FILE=$CMED_PASSWORD_FILE is not readable."
+    [[ -r "$CMED_PASSWORD_FILE" ]] || cmed_die "$CMED_PASSWORD_FILE is not readable."
     envs+=("TARKIN_PASSWORD_FILE=$CMED_PASSWORD_FILE")
   fi
-  # The disk is NOT an argument to the base installer's install.sh: its go.sh
-  # wrapper picks the stick itself (it lists the USB disks, prompts for one,
-  # then appends "$DEV" when it execs install-usb.sh). Passing the device here
-  # handed install-usb.sh two devices and it died with
+
+  # The disk is not an argument. go.sh lists the USB disks, prompts for one,
+  # then appends "$DEV" itself when it execs install-usb.sh. Passing it as well
+  # gave install-usb.sh two devices and it died with
   #   [-] Unknown argument: /dev/sda
-  # before touching anything. --fresh would be a second cause of the same
-  # message (go.sh does not accept it as an argument either), so it is not
-  # forwarded.
-  ( cd "$dir" && exec env "${envs[@]}" bash install.sh --no-desktop "${PASSTHRU[@]}" )
+  # That is the error this rewrite exists to make impossible: there is no
+  # wrapper left to add a second device.
+  ( cd "$stage" && exec env "${envs[@]}" bash install.sh --no-desktop "${PASSTHRU[@]}" )
 }
 
 # --- overlay half -------------------------------------------------------------
@@ -230,19 +253,29 @@ run_overlay() {
   bash "$CMED_ROOT/run-overlay.sh" "${args[@]}"
 }
 
+# run_base is not "the base half" any more: it is the whole install. The
+# vendored installer makes the stick AND puts Omarchy on it, at the two points
+# where upstream would have installed Arch's desktop packages. Adding the
+# overlay afterwards would install Omarchy twice, over itself, from a second
+# copy of the same lists — which is exactly the kind of second path that used
+# to disagree with the first.
 case "$mode" in
   base)
     run_base
-    cmed_info "Base stick only (--base). Omarchy was not installed."
+    cmed_info "Stick written with --base: the installer ran to the end."
+    cmed_info "  (--base stops before the desktop; without it, Omarchy is installed too)"
     ;;
   both)
     if ! run_base; then
-      cmed_die "The base installer stopped. The stick is not finished; run the same command again (it resumes where it stopped)."
+      cmed_die "The installer stopped. The stick is not finished: run the same command again (it resumes where it stopped)."
     fi
-    cmed_info "Base stick ready. Installing Omarchy on it."
-    run_overlay
+    cmed_info "Stick ready: Omarchy is installed on it."
     ;;
   overlay)
+    # An existing stick made by the reference project, before this release
+    # existed. It has no Omarchy, so the overlay brings it up to date without
+    # rewriting the stick.
+    cmed_info "Stick already made by boot-arch-linux-on-CM1406: installing Omarchy on it."
     run_overlay
     ;;
   *)

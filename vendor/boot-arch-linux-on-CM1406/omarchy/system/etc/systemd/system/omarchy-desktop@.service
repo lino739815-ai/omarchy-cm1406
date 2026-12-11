@@ -1,0 +1,34 @@
+[Unit]
+Description=Omarchy on the built-in display (%i), no VT (ChromeOS kernel)
+# The Lenovo quigon port's unit, for the same reason: ChromeOS's kernel has no
+# VT, so there is no getty to start this from and no display manager to hand
+# the seat over. seatd provides the seat, pam_systemd creates a logind session,
+# uwsm takes XDG_SEAT/XDG_SESSION_ID from it instead of looking up a VT.
+#
+# PAMName is Omarchy's own service, not login: /etc/pam.d/omarchy-login (from
+# omarchy-settings) sets XDG_SESSION_TYPE=wayland and XDG_SESSION_DESKTOP before
+# pam_systemd registers the session, which is what keeps logind from recording
+# a tty session and reading its idle state off a VT that does not exist. The
+# generic `login` stack does not do that. It also starts gnome-keyring, as
+# greetd's would.
+Requires=seatd.service
+After=seatd.service systemd-user-sessions.service
+Conflicts=omarchy-console@%i.service
+StartLimitIntervalSec=120
+StartLimitBurst=6
+
+[Service]
+User=%i
+PAMName=omarchy-login
+Environment=XDG_SEAT=seat0 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user
+ExecStart=/usr/local/bin/cmed-omarchy-session
+# Omarchy logout ends the uwsm session; with no display manager to return to,
+# restart so the machine comes back to a fresh auto-login session, the way
+# SDDM's autologin does on an Omarchy laptop.
+Restart=always
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -365,6 +365,33 @@ cmd_omarchy() {
   say "Reboot to start it. To go back to ChromeOS: sudo omarchy-cmed chromeos"
 }
 
+# What actually got installed, and from where. The question "which Omarchy is
+# this, and does its package set still match the release" is the first one a
+# user asks months later, and the answer has to be on the machine, offline.
+cmd_payload() {
+  local v chan commit overlay
+  v="$(cat /var/lib/omarchy-cmed/omarchy-version 2>/dev/null || echo '?')"
+  overlay="$(cat /var/lib/omarchy-cmed/overlay-version 2>/dev/null || echo '?')"
+  # The channel is the one the repository URL names; pacman.conf holds it.
+  chan="$(sed -n 's|^Server = .*/(stable|rc|edge)/.*|\1|p' /etc/pacman.conf 2>/dev/null | head -n 1)"
+  [[ -n "$chan" ]] || chan="$(sed -n 's|^Include = .*mirrorlist-\(.*\)$|\1|p' /etc/pacman.conf 2>/dev/null | head -n 1)"
+  commit="$(pacman -Qq omarchy 2>/dev/null && pacman -Qi omarchy 2>/dev/null | sed -n 's/^Version *: *//p' | head -n 1)"
+  [[ -n "$commit" ]] || commit="not installed"
+  say "omarchy-cmed    $overlay"
+  say "Omarchy         $v"
+  say "channel         ${chan:-?}"
+  say "package version $commit"
+  say
+  say "boot path held: $(pacman-conf IgnorePkg 2>/dev/null || echo '?')"
+  if [[ -f /etc/pacman.conf ]] && ! grep -q '^IgnorePkg' /etc/pacman.conf; then
+    warn "IgnorePkg is not in /etc/pacman.conf: the next pacman -Syu can replace the ChromeOS kernel."
+  fi
+  if [[ -f /var/log/omarchy-install.log ]]; then
+    say
+    say "install log    /var/log/omarchy-install.log ($(wc -l </var/log/omarchy-install.log) lines)"
+  fi
+}
+
 cmd="${1:-status}"
 shift || true
 case "$cmd" in
@@ -376,5 +403,6 @@ case "$cmd" in
   omarchy) cmd_omarchy "$@" ;;
   update) cmd_update "$@" ;;
   doctor) cmd_doctor ;;
-  *) die "Usage: omarchy-cmed status|display|gpu|hold|update|doctor|chromeos|omarchy" ;;
+  payload) cmd_payload ;;
+  *) die "Usage: omarchy-cmed status|display|gpu|hold|update|doctor|chromeos|omarchy|payload" ;;
 esac
