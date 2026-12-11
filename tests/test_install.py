@@ -660,6 +660,56 @@ class VendoredInstaller(unittest.TestCase):
         self.assertNotIn("mkinitcpio -P", text)
         self.assertNotIn("pacman -Syu --noconfirm --noprogressbar --needed $(tr", text)
 
+    def test_every_file_the_vendored_installer_reads_is_shipped(self):
+        """The first real run died at "cp: cannot stat .../rootfs/./: No such
+        file or directory": install/ and scripts/ were copied into vendor/, but
+        rootfs/ and the install-*.sh it calls were not. Every $REPO_ROOT/...
+        path the installer names must exist in the release, or the stick is
+        written half way and the install stops."""
+        boot = (self.VENDOR / "install/install-usb.sh").read_text()
+        refs = set(re.findall(r"\$REPO_ROOT/([^\"\s]+)", boot))
+        self.assertTrue(refs, "could not find any $REPO_ROOT reference")
+        missing = []
+        for rel in sorted(refs):
+            target = rel.rstrip("/").rstrip("/.")
+            if not (self.VENDOR / target).exists():
+                missing.append(rel)
+        self.assertEqual(missing, [], f"the vendored installer reads files that are not shipped: {missing}")
+
+    def test_the_rootfs_overlay_is_shipped_with_its_hardware_files(self):
+        """rootfs/ is the CM1406's own configuration: touchpad quirks, audio,
+        seatd, bootcheck. A vendor copy without it installs Arch with no
+        hardware support and stops at the first install."""
+        rootfs = self.VENDOR / "rootfs"
+        self.assertTrue(rootfs.is_dir(), "vendor/.../rootfs is missing")
+        for rel in ("etc/libinput/local-overrides.quirks",
+                    "etc/systemd/system/seatd.service.d/novt.conf",
+                    "etc/systemd/system/tarkin-console.service",
+                    "etc/modules-load.d/tarkin-input.conf"):
+            self.assertTrue((rootfs / rel).is_file(), rel)
+        self.assertGreaterEqual(len(list(rootfs.rglob("*"))), 30)
+
+    def test_overlay_steps_resolve_to_real_files(self):
+        """run-overlay.sh looked for "00-preflight-*.sh" (which does not exist),
+        and passed the step_script FUNCTION to ls without calling it, so under
+        `set -u` it died with "step_script: unbound variable" and every step
+        was reported missing. Both are checked here against the real files."""
+        runner = (REPO / "run-overlay.sh").read_text()
+        # Only the live code matters: the comment explaining the old bug does
+        # mention `$step_script`, and forbidding the name there would be
+        # forbidding the explanation.
+        code = "\n".join(l for l in runner.splitlines()
+                          if not l.lstrip().startswith("#"))
+        self.assertNotIn("$step_script", code,
+                         "step_script is a function; calling it needs $( )")
+        self.assertRegex(runner, r"step_script\(\) \{ printf '[^']*%s\.sh")
+
+        steps_dir = REPO / "install/overlay/steps"
+        listed = re.search(r"^STEPS=\((.*)\)$", runner, re.M).group(1).split()
+        for step in listed:
+            self.assertTrue((steps_dir / f"{step}.sh").is_file(),
+                            f"STEPS names {step} but {step}.sh does not exist")
+
     def test_the_release_archive_carries_the_vendored_installer(self):
         """A build that leaves vendor/ out produces an archive that refuses to
         run on the Chromebook. The check is in the build script now; this test

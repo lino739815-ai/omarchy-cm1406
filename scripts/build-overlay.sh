@@ -68,6 +68,8 @@ for need in install.sh vendor/boot-arch-linux-on-CM1406/install.sh \
             vendor/boot-arch-linux-on-CM1406/install/install-usb.sh \
             vendor/boot-arch-linux-on-CM1406/omarchy/install-omarchy.sh \
             vendor/boot-arch-linux-on-CM1406/omarchy/OMARCHY_VERSION \
+            vendor/boot-arch-linux-on-CM1406/rootfs/etc/systemd/system/tarkin-console.service \
+            vendor/boot-arch-linux-on-CM1406/choose-desktop.sh \
             vendor/boot-arch-linux-on-CM1406/LICENSE; do
   [[ -f "$P/$need" ]] || { echo "[-] $need is missing from the archive" >&2; exit 1; }
 done

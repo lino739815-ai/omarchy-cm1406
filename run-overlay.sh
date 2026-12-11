@@ -78,7 +78,10 @@ export CMED_DRY_RUN
 
 STEPS=(00-preflight 01-rootfs 02-pacman 03-packages 04-skel 05-kernel 06-session 07-console 08-verify)
 
-step_script() { printf '%s/install/overlay/steps/%s-*.sh\n' "$CMED_ROOT" "$1"; }
+# A step named "00-preflight" is the file install/overlay/steps/00-preflight.sh.
+# The glob used to be "%s-*.sh", which asks for "00-preflight-*.sh" and matches
+# nothing: every step was reported missing.
+step_script() { printf '%s/install/overlay/steps/%s.sh\n' "$CMED_ROOT" "$1"; }
 
 list_sticks() {
   local d
@@ -162,7 +165,11 @@ for step in "${STEPS[@]}"; do
       fi
     fi
   fi
-  script="$(ls $step_script "$step" 2>/dev/null | head -n1)"
+  # step_script is a FUNCTION. `$step_script` used to expand an unset variable
+  # and die under `set -u` with "step_script: unbound variable" before any step
+  # ran, so the overlay could never start.
+  script="$(step_script "$step")"
+  [[ -f "$script" ]] || script="$(ls "${script%.sh}"-*.sh 2>/dev/null | head -n1)"
   [[ -n "$script" && -f "$script" ]] || cmed_die "Missing step script for $step"
   cmed_info "[$step] $(basename "$script")"
   # Steps see the state file and log through the environment.
