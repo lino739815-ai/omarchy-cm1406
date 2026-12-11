@@ -61,6 +61,33 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — les deux défauts du premier essai réel
+
+Le premier lancement sur un vrai CM1406 a écrit la table de partitions, le
+système de fichiers et la rootfs (jusque-là tout allait bien), puis s'est arrêté
+à l'installation de la configuration Tarkin. Deux causes, toutes deux dans ce
+dépôt :
+
+- **`vendor/` était incomplet.** J'y avais copié `install/` et `scripts/`, mais
+  ni `rootfs/` — les 50 fichiers de configuration propres au CM1406 (touchpad,
+  audio, seatd, bootcheck, console) — ni les `install-*.sh` que l'installeur
+  appelle. D'où `cp: cannot stat '/var/tmp/.../rootfs/.': No such file or
+  directory`, et l'arrêt immédiat. `rootfs/` est maintenant là, et un test
+  vérifie que **chaque** `$REPO_ROOT/...` que l'installeur nomme existe dans la
+  version publiée.
+- **`run-overlay.sh` n'a jamais pu exécuter une seule étape.** Il appelait
+  `ls $step_script "$step"`, alors que `step_script` est une **fonction** : sous
+  `set -u`, cela donne `step_script: unbound variable`. Et même corrigé, le
+  motif était `%s-*.sh` (donc `00-preflight-*.sh`) alors que les fichiers
+  s'appellent `00-preflight.sh` : toutes les étapes étaient « manquantes ».
+  C'est corrigé, et les neuf étapes sont résolues une par une dans le test.
+
+Ces deux erreurs ne pouvaient apparaître qu'à l'exécution : elles sont
+maintenant couvertes, parce qu'un test qui ne fait que lire des fichiers ne
+voit pas qu'un chemin ne correspond à rien.
+
+76 tests (contre 73).
+
 ## v0.1.0 — première version publiable
 
 Rien de tout cela n'a encore été exécuté sur un CM1406 : voir la section « État »
