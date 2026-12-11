@@ -1,0 +1,55 @@
+#!/bin/bash
+# One-shot, on the boot that first reaches the desktop: the handful of things
+# Omarchy's own first-run setup cannot do here, and nothing more. It removes
+# its own marker, so a second run is a no-op.
+#
+# Omarchy does its own user setup at first login (omarchy-provision-first-run,
+# from config/hypr/autostart.lua). What it cannot know:
+#   - the base stick's Chromium may exist without Omarchy's flags file, and
+#     that file is what makes Chromium start on Wayland and let the GPU stack
+#     of this board drive it;
+#   - the base stick's shell hook prints "choose a desktop with tarkin-desktop"
+#     in every terminal. Omarchy is the desktop now, so the hint goes;
+#   - the notification that the recovery console exists (Ctrl+Alt+F3 is not a
+#     thing on a ChromeOS kernel) has to be said exactly once.
+set -u
+MARK=/var/lib/omarchy-cmed/first-boot.done
+[[ -e "$MARK" ]] && exit 0
+u="$(cat /etc/omarchy-cmed/console.env 2>/dev/null | sed -n 's/^CMED_USER=//p')"
+u="${u:-alarm}"
+home="$(getent passwd "$u" | cut -d: -f6)"
+[[ -d "$home" ]] || exit 0
+
+# Chromium/Chrome on Wayland, the Omarchy way. Only added if the user has no
+# file of their own; never rewritten.
+for f in "$home/.config/chromium-flags.conf" "$home/.config/chrome-flags.conf"; do
+  if [[ ! -e "$f" && -f /usr/share/omarchy/config/chromium-flags.conf ]]; then
+    install -D -m 644 /usr/share/omarchy/config/chromium-flags.conf "$f"
+    chown "$u:$u" "$f" 2>/dev/null || true
+  fi
+done
+
+# The base stick's terminal hint no longer applies.
+for f in "$home/.bashrc" "$home/.bash_profile" "$home/.profile"; do
+  [[ -f "$f" ]] || continue
+  grep -qs 'tarkin/shell-notice\|tarkin-desktop' "$f" || continue
+  # The base installer appended a block that ends with a line calling
+  # tarkin-desktop; drop the whole marked block, keeping a backup.
+  cp -a "$f" "$f.before-omarchy-cmed"
+  awk '/# >>> tarkin\/shell-notice >>>/{skip=1;next} /# <<< tarkin\/shell-notice <<</{skip=0;next} !skip' "$f" >"$f.new" && mv "$f.new" "$f"
+done
+
+# One notification, once, through Omarchy's own notifier if the session is up.
+if command -v omarchy-notification-send >/dev/null 2>&1; then
+  runuser -u "$u" -- env HOME="$home" XDG_RUNTIME_DIR="/run/user/$(id -u "$u")" \
+    omarchy-notification-send -u normal -t 20000 \
+    "Omarchy is running on your CM1406" \
+    "If the desktop ever fails to start: 'sudo omarchy-cmed display console', then reboot." >/dev/null 2>&1 || true
+fi
+
+mkdir -p "$(dirname "$MARK")"
+date -u +%FT%TZ >"$MARK"
+# The autostart entry has done its job; delete it so no later login re-runs
+# this script even if the marker is lost.
+rm -f "$home/.config/autostart/omarchy-cmed-first-boot.desktop"
+exit 0

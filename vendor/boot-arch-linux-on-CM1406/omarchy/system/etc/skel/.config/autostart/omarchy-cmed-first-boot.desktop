@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Omarchy CM1406 first boot
+Comment=One-off CM1406 touches (see the script)
+Exec=/usr/local/bin/omarchy-cmed-first-boot
+OnlyShowIn=Hyprland;
+X-GNOME-Autostart-enabled=true

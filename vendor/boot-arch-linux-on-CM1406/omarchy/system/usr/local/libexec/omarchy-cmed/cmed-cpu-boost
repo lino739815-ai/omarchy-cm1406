@@ -1,0 +1,36 @@
+#!/bin/bash
+# Point the compositor and its direct children at the two fast cores, the way
+# ChromeOS schedules this SoC (MT8189: 2x A78 + 6x A55). The Lenovo port found
+# short UI bursts 2.4x faster and app launches 25% faster with no idle cost.
+#
+# Best effort by design: a kernel without uclamp, or a cgroup the user cannot
+# write to, must never be a reason for the session to fail. Sets the floor on
+# the session scope when systemd exposes it, else on the process itself.
+set -u
+
+floor="${CMED_UCLAMP_MIN:-512}"
+[[ "$floor" =~ ^[0-9]+$ ]] || floor=512
+
+apply() {
+  local path="$1"
+  [[ -w "$path/cpu.uclamp.min" ]] || return 1
+  printf '%s\n' "$floor" >"$path/cpu.uclamp.min" 2>/dev/null || return 1
+}
+
+applied=0
+me="$$"
+cg="$(awk -F: '/^0::/ {print $3}' /proc/self/cgroup 2>/dev/null || true)"
+if [[ -n "$cg" && -d "/sys/fs/cgroup$cg" ]]; then
+  # The session's scope, not the whole user slice: the boost is for the
+  # compositor and what it launches, not for background jobs.
+  apply "/sys/fs/cgroup$cg" && applied=1
+fi
+if ((applied == 0)) && command -v uclampset >/dev/null 2>&1; then
+  uclampset -m "$floor" -p "$me" 2>/dev/null && applied=1
+fi
+
+if ((applied)); then
+  # Say so once per boot: the overlay's verify step looks for this line.
+  echo "cmed-cpu-boost: cpu.uclamp.min=$floor on ${cg:-the session process}" >&2
+fi
+exit 0

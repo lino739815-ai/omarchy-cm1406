@@ -19,9 +19,13 @@ Ce dépôt combine deux projets existants en un seul installeur :
   `SEATD_VTBOUND=0`).
 
 Aucun des deux, seul, ne donne Omarchy sur cette carte. Le premier s'arrête à
-Hyprland ; le second vise le disque interne d'un autre Chromebook. L'overlay de
-ce dépôt est la jointure : il installe le vrai jeu de paquets d'Omarchy dans une
-clé de base et y démarre la vraie session d'Omarchy.
+Hyprland ; le second vise le disque interne d'un autre Chromebook.
+
+**L'installeur de base est recopié dans ce dépôt** (`vendor/boot-arch-linux-on-CM1406`,
+MIT, avec sa licence et sa provenance). Ce n'est pas une enveloppe autour de lui :
+c'est son code, exécuté ici, avec deux modifications — la liste de paquets devient
+Omarchy, la console terminale devient la session Omarchy. Sa séquence de démarrage
+est intacte, parce que c'est la seule qui a démarré sur cette machine.
 
 [base]: https://github.com/codebutnotnerd/boot-arch-linux-on-CM1406-asus-without-using-ssh
 [lenovo]: https://github.com/zoan37/lenovo-slim3-chromebook-omarchy
@@ -33,11 +37,11 @@ Expérimental, et honnête à ce sujet :
 | Domaine | État |
 |---|---|
 | Démarrage USB depuis le mode développeur | fourni par l'installeur de base, inchangé |
-| Jeu de paquets Omarchy (aarch64, canal stable comme l'installeur ARM d'Omarchy) | installé dans la clé par l'overlay |
+| Jeu de paquets Omarchy (aarch64, canal stable comme l'installeur ARM d'Omarchy) | installé dans la clé par l'installeur lui-même, à l'endroit où il installait Arch |
 | Session Omarchy (`uwsm` + Hyprland) | via `omarchy-desktop@<utilisateur>.service`, schéma quigon du Lenovo |
 | GPU Mali | ce que la clé de base a : le lanceur `hyprland-mali` de tarkin, `libmali` de ChromeOS + shim, sinon llvmpipe |
 | Console de secours (cage + foot) | présente, désactivée par défaut, `omarchy-cmed display console` |
-| Mécanique (syntaxe bash, bibliothèques, disposition de la clé) | testée dans `tests/` (62 tests), sans matériel |
+| Mécanique (syntaxe bash, bibliothèques, disposition de la clé, installeur recopié) | testée dans `tests/` (72 tests), sans matériel |
 | Clonage de la clé sur l'eMMC (disque interne, à la place de ChromeOS) | `cmed-install-emmc`, sur la méthode validée du port Lenovo ; même réserve que ci-dessous |
 | **Une installation complète sur un CM1406** | **pas encore consignée dans ce dépôt.** Considérez la première exécution comme une mise au point, et gardez une photo de la disposition de la clé (sortie de `run-overlay.sh --dry-run`) |
 
@@ -67,7 +71,7 @@ VT2 de ChromeOS.
    ```
 
    Une clé déjà fabriquée par `boot-arch-linux-on-CM1406` n'a pas besoin de
-   `--fresh` :
+   `--fresh` : elle reçoit Omarchy sans être réécrite.
 
    ```sh
    sudo bash install.sh
@@ -111,20 +115,28 @@ combinés et pourquoi : [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Ce qui est installé, et comment
 
-`install.sh` exécute deux moitiés, toutes deux reprenables :
+`install.sh` exécute **un seul** installeur, reprisable : celui de
+`boot-arch-linux-on-CM1406`, recopié dans `vendor/`. Il fait exactement ce qu'il
+a toujours fait — partitionner la clé en GPT façon ChromeOS, extraire Arch Linux
+ARM, copier depuis ChromeOS les modules du noyau et les firmwares du CM1406,
+reprendre le Wi-Fi enregistré dans ChromeOS, demander le mot de passe, régler
+`dev_boot_usb` / `dev_boot_signed_only`, re-signer le noyau ChromeOS avec les
+clefs de développement — sauf à **deux endroits**, où Arch cède la place à
+Omarchy :
 
-1. **L'installeur de base** (version épinglée, MIT) : partitionne la clé en GPT
-   façon ChromeOS, extrait Arch Linux ARM, copie depuis ChromeOS les modules du
-   noyau et les firmwares du CM1406, reprend le Wi-Fi enregistré dans ChromeOS,
-   demande le mot de passe de l'utilisateur, règle `dev_boot_usb` /
-   `dev_boot_signed_only`, et re-signe le noyau ChromeOS en cours avec les clefs
-   de développement.
-2. **L'overlay** (`run-overlay.sh`, 9 étapes) : prépare le `pacman` de la cible
-   avec le dépôt aarch64 d'Omarchy et son trousseau, installe le jeu de paquets
-   d'Omarchy, lance `omarchy apply system --first-install` d'Omarchy lui-même
-   face au matériel réel, rejoue `/etc/skel` sur l'utilisateur de la clé,
-   re-signe le noyau avec la ligne de commande dont le bureau a besoin, installe
-   l'unité de session et la console de secours, vérifie, démonte.
+| Ce que fait l'installeur de référence | Ce qu'il fait ici |
+|---|---|
+| `pacman -S … wpa_supplicant cage foot nano` (un terminal, pas de bureau) | `omarchy/install-omarchy.sh` : le jeu de paquets d'Omarchy pour aarch64, `omarchy-settings` et `omarchy`, puis `omarchy apply system --first-install` |
+| active `tarkin-console.service` (cage + foot sur l'écran) | `omarchy/20-session.sh` : `omarchy-desktop@<utilisateur>.service`, seatd sans VT, groupe `seat`, console gardée en mode de secours |
+
+Tout le reste du fichier est celui de la v1.65, octet pour octet. C'est
+délibéré : c'est cette séquence qui démarre sur cet appareil, et une réécriture
+n'aurait aucune raison d'être meilleure que l'original. La provenance et la
+licence sont dans `vendor/boot-arch-linux-on-CM1406/ORIGINE.md`.
+
+L'ancien overlay (`run-overlay.sh`, 9 étapes) existe toujours et sert à un seul
+cas : une clé déjà fabriquée par le projet de base **avant** cette version, qui
+n'a donc pas Omarchy. Il l'installe sans réécrire la clé.
 
 Ce que l'overlay ne fait **délibérément pas** : remplacer le noyau, ses modules
 ou les firmwares (`IgnorePkg` charge à pacman de le faire respecter), corriger

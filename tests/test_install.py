@@ -577,6 +577,113 @@ class ReleaseConsistency(unittest.TestCase):
         self.assertIn("v" + env["CMED_OMARCHY_VERSION"], env["CMED_OMARCHY_SOURCE"])
 
 
+class VendoredInstaller(unittest.TestCase):
+    """The release runs its own copy of boot-arch-linux-on-CM1406, with Omarchy
+    substituted for Arch, and no wrapper that could hand the device twice."""
+
+    VENDOR = REPO / "vendor/boot-arch-linux-on-CM1406"
+
+    def test_the_vendored_installer_is_shipped_whole(self):
+        for rel in ("LICENSE", "ORIGINE.md", "VERSION",
+                    "install.sh", "install/go.sh", "install/install-usb.sh"):
+            self.assertTrue((self.VENDOR / rel).is_file(), rel)
+
+    def test_upstream_licence_is_kept(self):
+        # Vendoring MIT code means shipping its licence and its notice.
+        text = (self.VENDOR / "LICENSE").read_text()
+        self.assertIn("MIT License", text)
+        self.assertIn("codebutnotnerd", text)
+        self.assertIn("codebutnotnerd", (self.VENDOR / "ORIGINE.md").read_text())
+
+    def test_the_device_is_not_passed_to_go_sh(self):
+        # The whole point: go.sh appends "$DEV" itself. Passing it too is the
+        # "Unknown argument: /dev/sda" this rewrite exists to rule out.
+        text = (REPO / "install.sh").read_text()
+        run_base = text[text.index("run_base() {"):text.index("# --- overlay half")]
+        self.assertNotRegex(run_base, r'install\.sh[^\n]*\$dev')
+        self.assertNotRegex(run_base, r'install\.sh[^\n]*\$\{dev\}')
+        self.assertIn('bash install.sh --no-desktop', run_base)
+
+    def test_install_usb_still_refuses_a_second_device(self):
+        # Upstream's guard must survive the vendoring: it is what turns a
+        # misuse into a clear message instead of a wrong disk.
+        text = (self.VENDOR / "install/install-usb.sh").read_text()
+        self.assertIn('die "Unknown argument: $1"', text)
+
+    def test_the_boot_sequence_is_untouched(self):
+        """The reason this code is vendored rather than rewritten: these lines
+        are what boots on the machine. If any of them changes, the install is
+        no longer the one that was proven."""
+        text = (self.VENDOR / "install/install-usb.sh").read_text()
+        self.assertIn("futility vbutil_kernel --repack", text)
+        self.assertIn("wipe_old_signatures", text)
+        self.assertRegex(text, r"-b 8192 -s 131072")   # KERN-A geometry
+        self.assertRegex(text, r"-S 1 -T 1 -P ")      # and the prio/tries rule
+        self.assertIn("PARTNROFF=1", text)
+
+    def test_only_the_desktop_is_replaced(self):
+        # Two insertion points, both about the desktop. A third would mean the
+        # fork drifted from the reference in a way nobody reviewed.
+        text = (self.VENDOR / "install/install-usb.sh").read_text()
+        self.assertEqual(text.count("omarchy-cmed: the ONLY change"), 1)
+        self.assertEqual(text.count("omarchy-cmed: the second (and last) change"), 1)
+        self.assertEqual(text.count("omarchy-cmed:"), 2, "unexpected extra fork marker")
+
+    def test_the_chroot_paths_are_fixed(self):
+        """in_chroot runs `env -i`, so a payload passed by variable would be
+        invisible inside the target. Everything must be a file at a path."""
+        boot = (self.VENDOR / "install/install-usb.sh").read_text()
+        self.assertIn("/var/tmp/omarchy-cmed-payload/install-omarchy.sh", boot)
+        self.assertIn("/var/tmp/omarchy-cmed-payload/20-session.sh", boot)
+        self.assertIn("omarchy-cmed-payload", (REPO / "install.sh").read_text())
+        payload = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        for var in ("OMARCHY_LISTS", "OMARCHY_TEMPLATES", "OMARCHY_CMED_PACKAGES"):
+            self.assertNotIn(var, payload, f"{var} cannot cross into the chroot")
+
+    def test_the_payload_holds_every_file_the_hooks_read(self):
+        payload = self.VENDOR / "omarchy"
+        for rel in ("install-omarchy.sh", "20-session.sh", "OMARCHY_VERSION",
+                    "OMARCHY_CHANNEL", "INSTALL_USER",
+                    "lists/omarchy-base.packages", "lists/omarchy-aarch64.packages",
+                    "templates/aarch64/pacman-stable.conf",
+                    "templates/aarch64/mirrorlist-stable"):
+            self.assertTrue((payload / rel).is_file(), rel)
+        session = (payload / "20-session.sh").read_text()
+        for rel in re.findall(r'^  (\S+):\d{3} \\$', session, re.M):
+            self.assertTrue((payload / "system" / rel).is_file(), rel)
+
+    def test_the_payload_never_replaces_the_kernel(self):
+        text = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        self.assertIn("IgnorePkg", text)
+        for pkg in ("linux-aarch64", "linux-firmware"):
+            self.assertIn(pkg, text)
+        self.assertNotIn("mkinitcpio -P", text)
+        self.assertNotIn("pacman -Syu --noconfirm --noprogressbar --needed $(tr", text)
+
+    def test_the_release_archive_carries_the_vendored_installer(self):
+        """A build that leaves vendor/ out produces an archive that refuses to
+        run on the Chromebook. The check is in the build script now; this test
+        makes sure it stays there."""
+        build = (REPO / "scripts/build-overlay.sh").read_text()
+        self.assertIn('cp -a "$ROOT/vendor"', build)
+        for need in ("vendor/boot-arch-linux-on-CM1406/install.sh",
+                     "vendor/boot-arch-linux-on-CM1406/omarchy/install-omarchy.sh",
+                     "vendor/boot-arch-linux-on-CM1406/LICENSE"):
+            self.assertIn(need, build, f"the build does not verify {need}")
+
+    def test_the_release_does_not_download_the_base_installer(self):
+        """It used to fetch v1.65 at install time. It no longer does: the copy
+        in vendor/ IS the installer, so a tag that moves cannot change what a
+        user runs.
+
+        The repository URL may still appear in the header comment, which is
+        attribution; what must not appear is a fetch of it."""
+        text = (REPO / "install.sh").read_text()
+        self.assertNotIn("archive/refs/tags", text)
+        self.assertNotIn("cmed_fetch_resumable", text)
+        self.assertNotIn("CMED_BASE_VERSION=", text)
+
+
 class OmarchySet(unittest.TestCase):
     def test_aarch64_set_is_base_plus_aarch64_minus_x86_only(self):
         out = subprocess.run(

@@ -89,10 +89,53 @@ plateforme (MT8189, Mali-G57, noyau ChromeOS, sans VT, sans UEFI) :
 ```
 VT2 de ChromeOS
   sudo bash install.sh [--fresh /dev/sda]
-    |-- sans --fresh : trouve une clé CM1406
-    |-- --fresh :      lance l'installeur de base épinglé
-    |                    (le télécharge, exécute install/install-usb.sh)
+    |
+    |  (sans --fresh, une clé CM1406 déjà faite : run-overlay.sh, voir plus bas)
     v
+  vendor/boot-arch-linux-on-CM1406/install.sh      <- le code de référence, ici
+    |
+    |-- install/go.sh          choix de la clé, reprise, mot de passe
+    |-- install/install-usb.sh la séquence complète :
+    |
+    |     vérifications, noyau de ChromeOS repacké avec les clefs de dev,
+    |     dev_boot_external/dev_boot_usb, démontage, wipe_old_signatures,
+    |     GPT façon ChromeOS (cgpt add -S 1 -T 1 -P 15), mkfs ext4, extraction
+    |     d'Arch Linux ARM                             [de référence, intact]
+    |       |
+    |       |   >>> Premier point de substitution <<<
+    |       +-- pacman -S … cage foot nano
+    |             devient
+    |           /var/tmp/omarchy-cmed-payload/install-omarchy.sh
+    |             trousseau + gabarits pacman aarch64 d'Omarchy
+    |             jeu de paquets Omarchy (base + aarch64 - x86_64-only)
+    |             omarchy-settings, omarchy
+    |             omarchy apply system --first-install
+    |               |
+    |               +-- 20-session.sh  (le second point de substitution :
+    |                     omarchy-desktop@, seatd sans VT, groupe seat,
+    |                     IgnorePkg réappliqué, greetd désactivé)
+    |       |
+    |     mots de passe, Wi-Fi, activation des unités        [de référence, intact]
+    |       |
+    |       |   >>> Deuxième point de substitution <<<
+    |       +-- enable_unit tarkin-console.service
+    |             devient : vérifie que la session Omarchy est en place ;
+    |             si oui, la console perd son activation (elle reste disponible
+    |             en mode de secours)
+    |       |
+    |     noyau signé écrit en p1, relu, md5 vérifié      [de référence, intact]
+    v
+  clé prête
+```
+
+Il n'y a plus qu'un seul chemin pour fabriquer une clé : celui-là. C'est le but.
+Deux chemins qui doivent tomber d'accord finissent toujours par ne plus l'être.
+
+Le seul autre point d'entrée est `run-overlay.sh`, pour une clé fabriquée par le
+projet de base **avant** cette version (donc sans Omarchy) : il l'installe sans
+réécrire la clé.
+
+```
   run-overlay.sh /dev/sda
     00-preflight    disposition, espace, empreintes des listes ; retient les partitions
     01-rootfs       monte la racine de la clé (btrfs @, ou ext4)

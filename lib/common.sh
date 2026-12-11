@@ -6,6 +6,16 @@
 
 OMARCHY_CMED_REPO_VERSION="$(cat "$(dirname "${BASH_SOURCE[0]}")/../VERSION" 2>/dev/null || echo unknown)"
 
+# The Omarchy release this repo installs, and the channel it comes from. They
+# are read from the vendored payload, not set here, so that the version printed
+# on the console, the version written into /var/lib/omarchy-cmed, and the version
+# the payload actually asks pacman for can never disagree.
+CMED_PAYLOAD="${CMED_PAYLOAD:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/vendor/boot-arch-linux-on-CM1406/omarchy}"
+CMED_OMARCHY_VERSION="$(tr -d "[:space:]" <"$CMED_PAYLOAD/OMARCHY_VERSION" 2>/dev/null || true)"
+CMED_OMARCHY_VERSION="${CMED_OMARCHY_VERSION:-4.6.0}"
+CMED_OMARCHY_CHANNEL="$(tr -d "[:space:]" <"$CMED_PAYLOAD/OMARCHY_CHANNEL" 2>/dev/null || true)"
+CMED_OMARCHY_CHANNEL="${CMED_OMARCHY_CHANNEL:-stable}"
+
 CMED_LOG=""
 CMED_DRY_RUN="${CMED_DRY_RUN:-0}"
 # Overridable roots so the tests can fake sysfs/procfs without root.
