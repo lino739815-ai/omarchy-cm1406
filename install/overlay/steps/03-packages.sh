@@ -16,7 +16,10 @@
 #      first-login by Omarchy itself (omarchy-provision-first-run).
 set -euo pipefail
 DEV="$1"
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# steps live in install/overlay/steps/, so the release root is three levels up.
+# Two levels up is install/, which has no lib/: sourcing threw
+# "lib/common.sh: No such file or directory" and every step died at line 1.
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 CMED_ROOT="$HERE"
 . "$HERE/lib/common.sh"
 . "$HERE/lib/state.sh"

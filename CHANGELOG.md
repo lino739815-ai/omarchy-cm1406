@@ -61,6 +61,49 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — trois chemins qui ne désignaient rien
+
+Deuxième essai réel sur le CM1406. La clé a été partitionnée, formatée, la rootfs
+extraite, puis :
+
+```
+install: cannot stat '.../omarchy-cmed-payload/templates/mirrorlist-stable'
+[-] The Omarchy install failed
+```
+
+et, en mode overlay, `00-preflight` a échoué avant tout contrôle :
+
+```
+/vart/tmp/omarchy-cm1406-main/install/lib/common.sh: No such file or directory
+```
+
+Trois causes, toutes de la même famille — un chemin qui ne désigne rien, et rien
+pour le vérifier :
+
+- **`install-omarchy.sh` cherchait `templates/mirrorlist-stable`** alors que le
+  payload range ces fichiers dans `templates/aarch64/`. Mon remplacement de
+  chemin, à l'étape précédente, n'avait pas été appliqué (échappement) — et
+  aucun test ne comparait le chemin écrit au chemin réel.
+- **Les neuf étapes de l'overlay calculaient la racine du dépôt à `../..`**, ce
+  qui donne `install/`, où il n'y a pas de `lib/`. Aucune étape n'avait donc
+  jamais pu démarrer : elle mourait à la première ligne de `source`.
+- **Rien n'était installé quand Omarchy échouait.** L'installeur écrivait quand
+  même le noyau signé, donc la clé démarrait — vers un écran noir, sans seatd,
+  sans cage, sans foot, sans Wi-Fi (`seatd.service` et
+  `wpa_supplicant@.service` introuvables sur la photo). Le terminal de secours
+  s'installe maintenant **avant** tout ce qui peut échouer, depuis Arch Linux
+  ARM, indépendamment des dépôts Omarchy.
+
+### Tests
+
+78 (contre 76). Les deux nouveaux résolvent les chemins au lieu de lire des
+chaînes :
+
+- chaque étape doit trouver `lib/common.sh` en partant de son propre
+  répertoire ;
+- chaque fichier que `install-omarchy.sh` nomme — avec `$CHANNEL` résolu — doit
+  exister dans le payload.
+
 ## Non publié — les deux défauts du premier essai réel
 
 Le premier lancement sur un vrai CM1406 a écrit la table de partitions, le
