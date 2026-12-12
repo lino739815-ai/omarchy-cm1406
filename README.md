@@ -15,41 +15,69 @@ Ce dépôt combine deux projets existants en un seul installeur :
 - [**zoan37/lenovo-slim3-chromebook-omarchy**][lenovo] est le seul relevé public
   d'Omarchy fonctionnant sur un Chromebook MT8189 : les paquets aarch64
   d'Omarchy, et le schéma de session pour une carte dont le noyau n'a pas de VT
-  (`uwsm` lancé par une unité systemd, `PAMName=login`, `seatd` avec
+  (`uwsm` lancé par une unité systemd, `PAMName=omarchy-login`, `seatd` avec
   `SEATD_VTBOUND=0`).
 
 Aucun des deux, seul, ne donne Omarchy sur cette carte. Le premier s'arrête à
 Hyprland ; le second vise le disque interne d'un autre Chromebook.
 
 **L'installeur de base est recopié dans ce dépôt** (`vendor/boot-arch-linux-on-CM1406`,
-MIT, avec sa licence et sa provenance). Ce n'est pas une enveloppe autour de lui :
-c'est son code, exécuté ici, avec deux modifications — la liste de paquets devient
-Omarchy, la console terminale devient la session Omarchy. Sa séquence de démarrage
-est intacte, parce que c'est la seule qui a démarré sur cette machine.
+**v1.70**, MIT, avec sa licence et sa provenance). Ce n'est pas une enveloppe
+autour de lui : c'est son code, exécuté ici, avec deux modifications — la liste
+de paquets devient Omarchy, la console terminale devient la session Omarchy. Sa
+séquence de démarrage est intacte, parce que c'est la seule qui a démarré sur
+cette machine.
 
 [base]: https://github.com/codebutnotnerd/boot-arch-linux-on-CM1406-asus-without-using-ssh
 [lenovo]: https://github.com/zoan37/lenovo-slim3-chromebook-omarchy
 
 ## État
 
-Expérimental, et honnête à ce sujet :
+**Le matériel est testé maintenant, et pas seulement la mécanique.** Onze
+installations réelles sur un CM1406 ont eu lieu pour en arriver là.
 
 | Domaine | État |
 |---|---|
-| Démarrage USB depuis le mode développeur | fourni par l'installeur de base, inchangé |
-| Jeu de paquets Omarchy (aarch64, canal stable comme l'installeur ARM d'Omarchy) | installé dans la clé par l'installeur lui-même, à l'endroit où il installait Arch |
-| Session Omarchy (`uwsm` + Hyprland) | via `omarchy-desktop@<utilisateur>.service`, schéma quigon du Lenovo |
-| GPU Mali | ce que la clé de base a : le lanceur `hyprland-mali` de tarkin, `libmali` de ChromeOS + shim, sinon llvmpipe |
-| Console de secours (cage + foot) | présente, désactivée par défaut, `omarchy-cmed display console` |
-| Mécanique (syntaxe bash, bibliothèques, disposition de la clé, installeur recopié) | testée dans `tests/` (72 tests), sans matériel |
-| Clonage de la clé sur l'eMMC (disque interne, à la place de ChromeOS) | `cmed-install-emmc`, sur la méthode validée du port Lenovo ; même réserve que ci-dessous |
-| **Une installation complète sur un CM1406** | **pas encore consignée dans ce dépôt.** Considérez la première exécution comme une mise au point, et gardez une photo de la disposition de la clé (sortie de `run-overlay.sh --dry-run`) |
+| Démarrage USB depuis le mode développeur | **vérifié sur matériel** |
+| Clé qui démarre, console ou bureau | **vérifié sur matériel** (cage + foot, `SEATD_VTBOUND=0`) |
+| Noyau, firmware, Wi-Fi (MT7925), `pacman` | **vérifié sur matériel** |
+| Retenue du noyau (`IgnorePkg`, `--ignore`) | **vérifiée** — `pacman-conf` la voit |
+| Jeu de paquets Omarchy (aarch64, canal stable) | installé, **sauf `hyprland`** — voir ci-dessous |
+| `install-graphic.sh` sur la clé | fourni, à lancer si le bureau manque |
+| Bureau Hyprland démarré tout seul | **pas encore observé sur cette machine** |
+| GPU Mali (libmali de ChromeOS + shim EGL) | chaîne installée, **rendu non observé** |
+| Clonage sur l'eMMC (`cmed-install-emmc`) | fourni, **pas encore essayé** |
+| Mécanique (syntaxe, bibliothèques, disposition) | 107 tests, sans matériel |
 
-Limites connues, héritées du projet de base et de la plateforme : le noyau
-ChromeOS n'a ni VT ni console framebuffer (une session qui échoue, c'est un
-écran noir — voir `docs/RECUPERATION.md`), le décodage vidéo matériel n'est pas
-mis en place pour ce noyau, et la veille est ce que le noyau ChromeOS sait faire
-(l'installeur de base désactive déjà la mise en veille dans logind).
+### Le blocage restant, dit franchement
+
+**Hyprland ne s'installe pas encore, et ce n'est pas corrigeable ici.**
+
+Le dépôt aarch64 d'Omarchy publie `hyprland` avec une dépendance
+`libhyprgraphics.so=6-64`. Le `hyprgraphics` que ce même dépôt publie est
+`0.8.0-1`, et il fournit une autre soname. Le dépôt est donc **en désaccord avec
+lui-même** : la version de `hyprland` qu'il annonce ne peut pas être satisfaite
+par la version de `hyprgraphics` qu'il fournit.
+
+Ce que l'installeur fait de mieux : il essaie la version du dépôt, puis une
+**version antérieure** de `hyprland` (une build plus ancienne correspond à
+l'`hyprgraphics` qui existe), puis il le dit clairement et laisse une machine
+utilisable. Si les deux échouent, le message nomme les deux versions et renvoie
+vers `omarchy-cmed why`.
+
+Ce n'est pas un défaut de ce dépôt et aucun correctif local ne peut réconcilier
+deux dépôts distants. En revanche, tout le reste est en place pour que le jour où
+ils sont d'accord, **le bureau démarre sans rien refaire** :
+
+```sh
+sudo install-graphic.sh     # installe Hyprland et le bureau, puis le met au boot
+```
+
+Limites héritées de la plateforme : le noyau ChromeOS n'a ni VT ni console
+framebuffer — une session qui échoue est un écran noir, ce qui est arrivé six
+fois ; c'est pourquoi une minuterie rend la console au bout de 45 s
+(`omarchy-cmed-fallback.timer`). Le décodage vidéo matériel n'est pas en place
+pour ce noyau. La veille est ce que le noyau ChromeOS sait faire.
 
 ## Installation
 
@@ -78,7 +106,43 @@ VT2 de ChromeOS.
    ```
 
 4. Redémarrez avec la clé branchée, appuyez sur **Ctrl+U** à l'écran
-   « OS verification is OFF ». Omarchy démarre.
+   « OS verification is OFF ».
+
+### Combien de temps, et pourquoi c'est long
+
+| Étape | Durée |
+|---|---|
+| Téléchargement de la racine Arch Linux ARM (~700 Mo) | 5–15 min, **mis en cache** : une reprise ne le refait pas |
+| **Extraction sur la clé (4,5 Go, ~30 000 fichiers)** | **25 min en USB 3, jusqu'à 2 h en USB 2** |
+| `pacman -Syu` (mise à jour complète de la racine) | 10–30 min |
+| Paquets d'Omarchy | 10–40 min selon le Wi-Fi |
+
+**L'extraction est le gros du temps, et c'est de l'écriture USB pure : il n'y a
+pas de raccourci.** Une clé USB 3.0 divise ce temps par cinq environ. Depuis la
+onzième version, une ligne s'affiche toutes les 15 s (`… 1834 MiB, 12840 entries
+written`), donc « est-ce bloqué ? » a une réponse à l'écran.
+
+Pour vérifier depuis une seconde fenêtre VT2 (`Ctrl+Alt+→`) :
+
+```sh
+df -h /var/tmp/tarkin_alarm_root     # la taille doit augmenter
+```
+
+**Ne débranchez pas la clé pendant l'extraction.** C'est la seule chose qui
+détruit vraiment une installation en cours.
+
+### Si le bureau manque au démarrage
+
+La machine démarre alors sur la console. Elle vous le dit dans le premier shell
+que vous ouvrez, et la commande est là :
+
+```sh
+sudo install-graphic.sh            # installe Hyprland + le bureau Omarchy
+sudo install-graphic.sh --status   # ce qui démarre au boot
+omarchy-cmed why                   # pourquoi, avec les lignes du journal
+```
+
+Il n'y a **pas besoin de refaire la clé** pour réessayer.
 
 ### Mettre Omarchy sur le disque interne (facultatif)
 
@@ -86,7 +150,7 @@ La clé contient le second outil : elle peut se cloner sur le disque interne, à
 la place de ChromeOS, pour démarrer sans clé.
 
 ```sh
-# depuis la clé, dans un terminal du bureau
+# depuis la clé, dans un terminal
 cmed-install-emmc                              # le plan, sans rien écrire
 sudo cmed-install-emmc --copy                  # garder ChromeOS, écrire dans C
 sudo cmed-install-emmc --erase-chromeos --copy # ChromeOS effacé, tout le disque
@@ -116,44 +180,68 @@ combinés et pourquoi : [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 ## Ce qui est installé, et comment
 
 `install.sh` exécute **un seul** installeur, reprisable : celui de
-`boot-arch-linux-on-CM1406`, recopié dans `vendor/`. Il fait exactement ce qu'il
-a toujours fait — partitionner la clé en GPT façon ChromeOS, extraire Arch Linux
-ARM, copier depuis ChromeOS les modules du noyau et les firmwares du CM1406,
-reprendre le Wi-Fi enregistré dans ChromeOS, demander le mot de passe, régler
-`dev_boot_usb` / `dev_boot_signed_only`, re-signer le noyau ChromeOS avec les
-clefs de développement — sauf à **deux endroits**, où Arch cède la place à
+`boot-arch-linux-on-CM1406` v1.70, recopié dans `vendor/`. Il fait exactement ce
+qu'il a toujours fait — partitionner la clé en GPT façon ChromeOS, extraire Arch
+Linux ARM, copier depuis ChromeOS les modules du noyau et les firmwares du
+CM1406, reprendre le Wi-Fi enregistré dans ChromeOS, demander le mot de passe,
+régler `dev_boot_usb` / `dev_boot_signed_only`, re-signer le noyau ChromeOS avec
+les clefs de développement — sauf à trois endroits, où Arch cède la place à
 Omarchy :
 
 | Ce que fait l'installeur de référence | Ce qu'il fait ici |
 |---|---|
-| `pacman -S … wpa_supplicant cage foot nano` (un terminal, pas de bureau) | `omarchy/install-omarchy.sh` : le jeu de paquets d'Omarchy pour aarch64, `omarchy-settings` et `omarchy`, puis `omarchy apply system --first-install` |
-| active `tarkin-console.service` (cage + foot sur l'écran) | `omarchy/20-session.sh` : `omarchy-desktop@<utilisateur>.service`, seatd sans VT, groupe `seat`, console gardée en mode de secours |
+| `pacman -S … wpa_supplicant cage foot nano` (un terminal, pas de bureau) | `omarchy/install-omarchy.sh` : réparation de la base pacman, `pacman -Syu`, le jeu de paquets d'Omarchy pour aarch64, `omarchy-settings` et `omarchy`, le userspace Mali, puis `omarchy apply system --first-install` |
+| active `tarkin-console.service` (cage + foot sur l'écran) | `omarchy/20-session.sh` : `omarchy-desktop@<utilisateur>.service`, seatd sans VT, groupe `seat`, console gardée en mode de secours et minuterie de retour automatique |
+| — | `/home/alarm/.bashrc` reçoit un message qui dit quoi taper si le bureau manque |
 
-Tout le reste du fichier est celui de la v1.65, octet pour octet. C'est
+Tout le reste du fichier est celui de la v1.70, octet pour octet. C'est
 délibéré : c'est cette séquence qui démarre sur cet appareil, et une réécriture
 n'aurait aucune raison d'être meilleure que l'original. La provenance et la
 licence sont dans `vendor/boot-arch-linux-on-CM1406/ORIGINE.md`.
+
+### Ce que l'installateur d'Omarchy fait, étape par étape
+
+C'est ce que onze essais réels ont appris à rendre robuste. Chaque étape existe
+à cause d'un échec observé.
+
+| Étape | Rôle | L'échec qui l'a fait ajouter |
+|---|---|---|
+| 4a | réparer les entrées pacman sans `desc` | `could not open file …/desc` : une écriture interrompue cassait toute résolution |
+| 4b | `pacman -Syu` avant les paquets | `libhyprutils.so=9-64` : la racine était trop vieille pour le `hyprland` du dépôt |
+| 4c | retenir les mises à jour impossibles | `cannot be UPGRADED` : réessayer indéfiniment ne sert à rien, il faut garder ce qui marche |
+| 4d | installer les fournisseurs de polices d'avance | `There are 14 providers available for ttf-font` : `--noconfirm` ne sait pas choisir parmi 14 |
+| 5 | filtrer avec `pacman -Sp`, sauter l'insatisfiable | un paquet impossible refusait les 160 autres |
+| 6 | `hyprland` demandé explicitement, puis `omarchy` | le méta-paquet ne doit pas retenir le compositeur en otage |
+| 6b | userspace Mali (`install-hyprland.sh --gpu-only`) | sans lui, Hyprland ne dessine pas sur le Mali-G57 |
+| 7 | vérifications Omarchy, sans `die` | `die` ici coûtait le bureau **et** la console |
+| 9 | session : bureau si `Hyprland` existe | la décision portait sur le méta-paquet, pas sur le compositeur |
 
 L'ancien overlay (`run-overlay.sh`, 9 étapes) existe toujours et sert à un seul
 cas : une clé déjà fabriquée par le projet de base **avant** cette version, qui
 n'a donc pas Omarchy. Il l'installe sans réécrire la clé.
 
 Ce que l'overlay ne fait **délibérément pas** : remplacer le noyau, ses modules
-ou les firmwares (`IgnorePkg` charge à pacman de le faire respecter), corriger
-les fichiers d'Omarchy, ou exiger un PC. La configuration utilisateur reste
-celle d'Omarchy : son propre premier démarrage s'exécute à la première
-connexion.
+ou les firmwares (`IgnorePkg` et `--ignore` chargent à pacman de le faire
+respecter), corriger les fichiers d'Omarchy, ou exiger un PC. La configuration
+utilisateur reste celle d'Omarchy : son propre premier démarrage s'exécute à la
+première connexion.
 
 ## Commandes sur la clé
 
 ```sh
+install-graphic.sh               # installe Hyprland + le bureau Omarchy, le met au boot
+install-graphic.sh --status      # ce qui démarre au boot
+
 omarchy-cmed status              # noyau, session, chemin GPU, paquets retenus
+omarchy-cmed why                 # pourquoi le bureau n'est pas venu (journal)
+omarchy-cmed desktop             # équivalent de install-graphic.sh
 omarchy-cmed doctor              # vérifie les pièces installées par l'overlay
 omarchy-cmed display console     # au prochain démarrage : terminal de secours
 omarchy-cmed display desktop     # au prochain démarrage : Omarchy
 omarchy-cmed update              # mise à jour Omarchy + sa configuration système
 omarchy-cmed hold set            # réapplique la retenue du noyau après Omarchy
 omarchy-cmed gpu off             # llvmpipe au lieu du userspace Mali
+omarchy-cmed payload             # ce que la clé garde pour se réparer elle-même
 
 sudo cmed-install-emmc --erase-chromeos --copy   # ChromeOS effacé, tout le disque
 ```
@@ -171,11 +259,15 @@ lib/                           bibliothèques shell (common, state, stick, packa
 install/overlay/steps/         les 9 étapes, dans l'ordre
 install/lists/                 listes de paquets Omarchy, figées et vérifiées
 install/templates/pacman/      gabarits pacman aarch64 d'Omarchy (3 canaux), verbatim
-overlay/root/                  fichiers que l'overlay pose sur la clé
+overlay/root/                  fichiers posés sur la clé : omarchy-cmed,
+                               install-graphic.sh, unités systemd, console, PAM
+vendor/boot-arch-linux-on-CM1406/  l'installeur de base v1.70 et son payload Omarchy
+                               (omarchy/install-omarchy.sh, omarchy/20-session.sh)
 versions.env                   épinglages et empreintes de la version
 scripts/build-overlay.sh       l'archive de release (utilisée par les tests et la CI)
 scripts/sync-omarchy-lists.sh  mainteneur : rafraîchit listes + gabarits
-tests/                         syntaxe bash, bibliothèques, disposition, cohérence
+tests/                         107 tests : syntaxe bash, bibliothèques, disposition,
+                               cohérence, et un test par échec réellement observé
 docs/                          installation, récupération, guide, mises à jour, architecture,
                                disque interne, release
 ```
