@@ -239,7 +239,8 @@ omarchy-cmed doctor              # vérifie les pièces installées par l'overla
 omarchy-cmed display console     # au prochain démarrage : terminal de secours
 omarchy-cmed display desktop     # au prochain démarrage : Omarchy
 omarchy-cmed update              # mise à jour Omarchy + sa configuration système
-omarchy-cmed hold set            # réapplique la retenue du noyau après Omarchy
+omarchy-cmed hold                # affiche la retenue du noyau
+omarchy-cmed hold set            # réapplique la retenue après une mise à jour Omarchy
 omarchy-cmed gpu off             # llvmpipe au lieu du userspace Mali
 omarchy-cmed payload             # ce que la clé garde pour se réparer elle-même
 
