@@ -19,7 +19,7 @@ on_error() {
 
 usage() {
 cat <<'USAGE_EOF'
-Usage: bash install-hyprland.sh [options]          (boot-arch-linux-on-CM1406 v1.65)
+Usage: bash install-hyprland.sh [options]          (boot-arch-linux-on-CM1406 v1.70)
 
 Installs Hyprland and makes it render on the Mali-G57 GPU with the ChromeOS
 libmali and a small EGL shim, instead of falling back to the CPU.
@@ -297,20 +297,64 @@ find_lief_python() {
   return 1
 }
 
+wait_for_pypi() {
+  local i
+  for i in 1 2 3; do
+    getent ahostsv4 pypi.org >/dev/null 2>&1 && return 0
+    sleep 3
+  done
+  warn "pypi.org does not resolve; setting public DNS servers with tarkin-dns."
+  if command -v tarkin-dns >/dev/null 2>&1; then
+    sys tarkin-dns >/dev/null 2>&1 || true
+  fi
+  for i in 1 2 3 4 5; do
+    getent ahostsv4 pypi.org >/dev/null 2>&1 && return 0
+    sleep 3
+  done
+  return 1
+}
+
+pip_install_lief() {
+  local log="$WORK_TMP/pip-lief.log"
+  [[ -n "$WORK_TMP" && -d "$WORK_TMP" ]] || log="$(mktemp /tmp/pip-lief.XXXXXX)"
+  if "$@" >"$log" 2>&1; then
+    return 0
+  fi
+  warn "pip failed. Last lines of its output:"
+  tail -n 8 "$log" >&2 || true
+  return 1
+}
+
 ensure_lief_python() {
   local p venv="$HOME/.local/share/tarkin-gpu/venv"
   if p="$(find_lief_python)"; then
     echo "$p"
     return 0
   fi
-  warn "LIEF is not available yet; trying: python3 -m pip install --user lief"
-  if command -v python3 >/dev/null 2>&1; then
-    if python3 -m pip install --user --break-system-packages --disable-pip-version-check --quiet lief >/dev/null 2>&1; then
+  command -v python3 >/dev/null 2>&1 || return 1
+  if ! wait_for_pypi; then
+    warn "pypi.org still does not resolve. Check: getent ahostsv4 pypi.org ; sudo tarkin-dns"
+  fi
+  warn "LIEF is not available yet; installing the prebuilt wheel with pip (--user, as $(id -un))."
+  if pip_install_lief python3 -m pip install --user --break-system-packages --only-binary=:all: \
+      --retries 5 --timeout 30 --disable-pip-version-check lief &&
+     python3 -c 'import lief' >/dev/null 2>&1; then
+    echo "python3"
+    return 0
+  fi
+  warn "Retrying inside a virtualenv: $venv"
+  if python3 -m venv --clear "$venv" >/dev/null 2>&1 &&
+     pip_install_lief "$venv/bin/pip" install --only-binary=:all: \
+      --retries 5 --timeout 30 --disable-pip-version-check lief &&
+     "$venv/bin/python" -c 'import lief' >/dev/null 2>&1; then
+    echo "$venv/bin/python"
+    return 0
+  fi
+  if (( ! DRY_RUN )) && pacman -Si python-lief >/dev/null 2>&1; then
+    warn "Trying the Arch package python-lief."
+    if sys pacman -S --needed --noconfirm --noprogressbar python-lief >/dev/null 2>&1 &&
+       python3 -c 'import lief' >/dev/null 2>&1; then
       echo "python3"
-      return 0
-    fi
-    if python3 -m venv "$venv" >/dev/null 2>&1 && "$venv/bin/pip" install --disable-pip-version-check --quiet lief >/dev/null 2>&1; then
-      echo "$venv/bin/python"
       return 0
     fi
   fi
@@ -359,7 +403,9 @@ patch_relr() {
   local src="$1" dst="$2" py
   if ! py="$(ensure_lief_python)"; then
     die "LIEF is unavailable, so libmali cannot be patched for Arch's glibc.
-    Get a libmali.so that already carries GLIBC_ABI_DT_RELR (for example the one in ~/gpu-test)
+    Check the network: getent ahostsv4 pypi.org (if it fails: sudo tarkin-dns), then as alarm (not with sudo):
+    python3 -m pip install --user --break-system-packages --only-binary=:all: lief
+    Or get a libmali.so that already carries GLIBC_ABI_DT_RELR (for example the one in ~/gpu-test)
     and pass it with: --mali-source /path/to/libmali.so"
   fi
   echo "== Patching libmali (adding the GLIBC_ABI_DT_RELR version dependency) with LIEF..."
@@ -1192,7 +1238,7 @@ install_comfort_files() {
     mode=644
     case "$f" in usr/local/bin/*|usr/local/libexec/*) mode=755 ;; esac
     if [[ "$source_dir" == / ]]; then
-      [[ -e "/$f" ]] || warn "Missing /$f (optional, v1.50). Run install-hyprland.sh from the complete v1.65 release tree to get it."
+      [[ -e "/$f" ]] || warn "Missing /$f (optional, v1.50). Run install-hyprland.sh from the complete v1.70 release tree to get it."
     elif [[ ! -f "$source_dir/$f" ]]; then
       warn "Missing $source_dir/$f (optional); skipped."
     elif [[ ! -e "$PREFIX/$f" ]] || ! cmp -s "$source_dir/$f" "$PREFIX/$f"; then

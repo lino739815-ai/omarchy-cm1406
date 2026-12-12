@@ -8,7 +8,7 @@ ok()   { echo "[+] $*"; }
 
 usage() {
 cat <<'USAGE_EOF'
-Usage: bash install-gpuapp.sh [options]            (boot-arch-linux-on-CM1406 v1.65)
+Usage: bash install-gpuapp.sh [options]            (boot-arch-linux-on-CM1406 v1.70)
 
 Optional. Installs `gpuapp`, a command that runs one program on the Mali-G57 GPU
 (Mesa Zink on the Vulkan driver of the ChromeOS libmali) instead of the CPU:

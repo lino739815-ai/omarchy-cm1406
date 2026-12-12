@@ -775,6 +775,54 @@ class VendoredInstaller(unittest.TestCase):
         self.assertNotRegex(code, r'die "\$p could not be installed')
         self.assertIn("Second attempt at the recovery console", text)
 
+    def test_the_gpu_userspace_is_installed_before_the_session(self):
+        """The black screen's most likely remaining cause. Omarchy ships no
+        aarch64 GPU userspace for a Mali-G57; the one known to work on this
+        board is produced by the reference installer's install-hyprland.sh,
+        which is already on every stick at /home/alarm/. Nothing called it, so
+        cmed-omarchy-session looked for /usr/local/bin/hyprland-mali and always
+        found nothing - a path that points at nothing, the recurring bug."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        self.assertIn("install-hyprland.sh --gpu-only", script)
+        self.assertIn("--skip-gpu-test", script)
+        self.assertIn("FORCE_BOARD=1", script)
+
+        # It must run before the session is configured, or the session decides
+        # which compositor to launch without the launcher existing.
+        idx_gpu = script.index("# --- 6b. the Mali GPU userspace")
+        idx_session = script.index("# --- 9. the session")
+        self.assertLess(idx_gpu, idx_session, "the GPU step runs after the session")
+
+        # The launcher it produces is the one the session looks for. Both sides
+        # of that contract are asserted, so neither can drift.
+        self.assertIn("/usr/local/bin/hyprland-mali", script)
+        session = (REPO / "overlay/root/usr/local/bin/cmed-omarchy-session").read_text()
+        self.assertIn("/usr/local/bin/hyprland-mali", session)
+
+        # The upstream script really does write that launcher under --gpu-only.
+        hypr = (self.VENDOR / "install-hyprland.sh").read_text()
+        self.assertIn("install_gpu_stack", hypr)
+        self.assertIn("write_wrapper", hypr)
+        # And --gpu-only must not touch the display unit: Omarchy owns that here.
+        self.assertIn("Display   : unchanged (--gpu-only", hypr)
+
+    def test_the_vendored_base_is_the_current_release(self):
+        """v1.65 predates four upstream fixes this project needs: the firstboot
+        lock (a second setup corrupted the package database), waiting for
+        pypi.org and for the clock (a Chromebook has no battery-backed clock,
+        and a wrong date breaks HTTPS), and waiting for a running pacman."""
+        version = (self.VENDOR / "VERSION").read_text().strip()
+        self.assertEqual(version, "1.70")
+
+        firstboot = (self.VENDOR / "rootfs/usr/local/libexec/tarkin/firstboot").read_text()
+        self.assertIn("flock -n 9", firstboot, "no first-boot lock")
+        self.assertIn("pypi.org", firstboot)
+        self.assertIn("NTPSynchronized", firstboot)
+        self.assertIn("pgrep -x pacman", firstboot)
+
+        pinned = (REPO / "versions.env").read_text()
+        self.assertIn('CMED_BASE_VERSION="1.70"', pinned)
+
     def test_the_installer_retries_and_names_the_missing_package(self):
         """Sixth run: dependencies were missing, then the same install went
         through. A stale sync database produces exactly that, so the installer

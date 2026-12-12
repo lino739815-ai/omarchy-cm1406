@@ -53,6 +53,10 @@ stop_early() {
 
 [[ -f "$PENDING" ]] || { log "nothing to do ($PENDING is absent)."; exit 0; }
 
+if command -v flock >/dev/null 2>&1 && exec 9>"$ROOT/var/lib/tarkin/firstboot.lock" 2>/dev/null; then
+  flock -n 9 || { log "another first-boot setup is already running; leaving it alone."; exit 0; }
+fi
+
 uid="$(id -u "$USER_NAME" 2>/dev/null)" ||
   stop_early "checking the user" "user $USER_NAME does not exist" "recreate the stick: sudo bash install.sh --fresh (from ChromeOS VT2)"
 home="$(getent passwd "$USER_NAME" | cut -d: -f6)"
@@ -76,10 +80,26 @@ until getent hosts mirror.archlinuxarm.org >/dev/null 2>&1; do
   waited=$((waited + 10))
 done
 log "network is up."
+for i in 1 2 3 4 5 6; do
+  getent ahostsv4 pypi.org >/dev/null 2>&1 && break
+  (( i == 3 )) && command -v tarkin-dns >/dev/null 2>&1 && tarkin-dns >/dev/null 2>&1
+  sleep 5
+done
+getent ahostsv4 pypi.org >/dev/null 2>&1 || log "warning: pypi.org does not resolve; LIEF may fail to install (try: sudo tarkin-dns)."
 if [[ ! -f "$PENDING" ]]; then
   log "the setup was completed meanwhile (install-hyprland.sh run by hand); nothing to do."
   systemctl disable tarkin-firstboot.service >/dev/null 2>&1 || true
   exit 0
+fi
+
+if command -v timedatectl >/dev/null 2>&1; then
+  for i in $(seq 1 24); do
+    synced="$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"
+    [[ "$synced" == no ]] || break
+    (( i == 1 )) && log "waiting for the clock to synchronise (wrong time breaks HTTPS downloads)."
+    sleep 5
+  done
+  [[ "$synced" != no ]] || log "warning: the clock is not synchronised; pacman or pip may fail on certificate dates."
 fi
 
 n="$(cat "$ATTEMPTS" 2>/dev/null || echo 0)"
@@ -95,6 +115,11 @@ for i in $(seq 1 120); do
 done
 [[ -S "/run/user/$uid/bus" ]] || log "warning: /run/user/$uid/bus is missing; the sound services may only be enabled at the next boot."
 
+for i in $(seq 1 60); do
+  pgrep -x pacman >/dev/null 2>&1 || break
+  (( i == 1 )) && log "pacman is already running; waiting for it to finish."
+  sleep 5
+done
 if [[ -e "$ROOT/var/lib/pacman/db.lck" ]] && ! pgrep -x pacman >/dev/null 2>&1; then
   log "removing a stale pacman lock."
   rm -f "$ROOT/var/lib/pacman/db.lck"

@@ -39,7 +39,7 @@ die()  { printf '\033[31m[xx]\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<'EOF'
-Usage: bash install-niri.sh [--dry-run] [--reset-config]   (boot-arch-linux-on-CM1406 v1.65)
+Usage: bash install-niri.sh [--dry-run] [--reset-config]   (boot-arch-linux-on-CM1406 v1.70)
        bash install-niri.sh --remove [--dry-run]
        bash install-niri.sh --screenshot-key | --no-screenshot-key [--dry-run]
 
