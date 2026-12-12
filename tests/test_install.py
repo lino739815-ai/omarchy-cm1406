@@ -752,18 +752,43 @@ class VendoredInstaller(unittest.TestCase):
             self.assertIn("/^\\[options\\]/ && !done", text,
                           f"{name}: the helper does not insert into [options]")
 
-    def test_the_console_is_enabled_when_omarchy_is_absent(self):
-        """If omarchy cannot be installed, enabling omarchy-desktop@ starts a
-        unit whose ExecStart does not exist: nothing draws, black screen. On
-        the fourth real run that is exactly what happened. The session step
-        must look at what is actually installed."""
+    def test_the_desktop_is_chosen_whenever_hyprland_is_there(self):
+        """The requirement, in the user's words: Hyprland installed and starting
+        by itself at boot, on the first go.
+
+        This test used to assert the opposite - that the console was chosen when
+        the `omarchy` package was absent - which is how a machine with a working
+        compositor was sent to a terminal. `omarchy` is a meta-package whose
+        dependency graph cannot be satisfied on aarch64 (hyprland needs
+        libhyprgraphics, which Arch Linux ARM does not publish), while Hyprland
+        itself installs from Omarchy's own aarch64 repository. The two disagree,
+        and when they do, the compositor is what matters: it is what draws.
+
+        The console is the fallback when there is no Hyprland, never the default
+        when there is one."""
         text = (self.VENDOR / "omarchy/20-session.sh").read_text()
-        self.assertIn("pacman -Qq omarchy", text)
-        self.assertIn("omarchy-console@$U.service", text)
-        # The desktop link must be inside an if that tested omarchy's presence.
+
+        # The desktop decision is made on Hyprland, not on the meta-package.
         desktop = text.index('"$WANTS/omarchy-desktop@$U.service"')
-        test = text.index("-x /usr/bin/omarchy")
-        self.assertLess(test, desktop, "the desktop link is not guarded by an install check")
+        guard = text.rindex("if ", 0, desktop)
+        condition = text[guard:desktop]
+        self.assertIn("Hyprland", condition,
+                      "the desktop is not chosen on Hyprland's presence")
+        self.assertNotIn("pacman -Qq omarchy", condition,
+                         "the desktop still depends on the omarchy meta-package")
+
+        # And the console is still reachable, for the case where it is not.
+        self.assertIn("omarchy-console@$U.service", text)
+
+    def test_hyprland_is_installed_even_when_the_meta_package_is_not(self):
+        """`omarchy` brings Hyprland along; if its transaction fails, asking for
+        the compositor on its own is what still gives the user a desktop."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        self.assertIn("install_hyprland_first", script)
+        idx_call = script.index("install_hyprland_first || true")
+        idx_meta = script.index("for p in omarchy-settings omarchy; do")
+        self.assertLess(idx_call, idx_meta,
+                        "the meta-package is tried before the compositor")
 
     def test_a_failed_omarchy_install_does_not_abort(self):
         """`die` on omarchy's failure left the stick with no desktop AND no
@@ -774,6 +799,40 @@ class VendoredInstaller(unittest.TestCase):
         self.assertIn("omarchy_core_ok=0", code)
         self.assertNotRegex(code, r'die "\$p could not be installed')
         self.assertIn("Second attempt at the recovery console", text)
+
+    def test_an_impossible_upgrade_is_held_not_dropped(self):
+        """The eighth photo: "The following packages cannot be UPGRADED" - they
+        are installed and they work; it is the new version that cannot be
+        satisfied. Skipping them leaves them installed but means pacman proposes
+        the same impossible upgrade on every later -Syu. Holding them is what
+        pacman itself offers: keep what works, stop retrying what cannot work."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        self.assertIn("# --- 4c. hold what cannot be upgraded", script)
+        # Only genuinely broken upgrades are held.
+        self.assertIn('pacman -Sp --needed --print-format', script)
+        self.assertIn('continue  # upgrade works: leave it', script)
+        # It must reach pacman's [options] section, not the end of the file.
+        self.assertIn("conf_set_option IgnorePkg", script)
+        # And the user must be able to read why, offline.
+        self.assertIn("/etc/omarchy-cmed/held-desktop", script)
+
+    def test_the_desktop_starts_by_itself(self):
+        """The whole point. Three separate places decide it, and all three must
+        agree: the session unit is enabled, the timer that undoes a failed
+        desktop is armed, and the session launcher execs Hyprland."""
+        session = (self.VENDOR / "omarchy/20-session.sh").read_text()
+        self.assertIn('ln -sfn /etc/systemd/system/omarchy-desktop@.service', session)
+        self.assertIn("omarchy-cmed-fallback.timer", session)
+
+        # The unit's ExecStart must exist in the overlay.
+        unit = (REPO / "overlay/root/etc/systemd/system/omarchy-desktop@.service").read_text()
+        self.assertIn("ExecStart=/usr/local/bin/cmed-omarchy-session", unit)
+        self.assertTrue((REPO / "overlay/root/usr/local/bin/cmed-omarchy-session").is_file())
+
+        # And that launcher must actually exec a compositor.
+        launcher = (REPO / "overlay/root/usr/local/bin/cmed-omarchy-session").read_text()
+        self.assertIn("uwsm start", launcher)
+        self.assertIn("hyprland.desktop", launcher)
 
     def test_a_package_that_cannot_be_satisfied_is_skipped_not_fatal(self):
         """Eighth run. hyprland is already installed and it is its UPDATE that

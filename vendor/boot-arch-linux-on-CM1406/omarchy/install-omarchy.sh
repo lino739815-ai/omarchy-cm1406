@@ -344,6 +344,48 @@ else
   fi
 fi
 
+# --- 4c. hold what cannot be upgraded, instead of skipping it ---------------
+# The eighth run's photo reads:
+#
+#   :: The following packages cannot be upgraded due to unresolvable dependencies:
+#      hyprland  hyprland-preview-share-picker  omarchy-hyprland-titlebars  omasnap
+#
+# "cannot be UPGRADED" - they are all installed and they all work. Arch Linux
+# ARM publishes no hypr* package at all, and Omarchy builds Hyprland against a
+# hyprgraphics it does not publish, so the NEW version cannot be satisfied while
+# the INSTALLED one is fine.
+#
+# Skipping them is not enough: pacman would propose the same impossible upgrade
+# on every later `-Syu`, and the desktop would be missing from the counted set on
+# a fresh stick. So they are held, exactly like the kernel: keep what works, stop
+# retrying what cannot work, and say so where the user can see it.
+#
+# Only genuinely broken upgrades are held. A package that can be upgraded is
+# left alone, so this cannot quietly freeze the desktop.
+if (( ! RESUME_SKIP_UPDATE )); then
+  held_new=""
+  for hp in hyprland hyprland-preview-share-picker omarchy-hyprland-titlebars omasnap; do
+    pacman -Qq -- "$hp" >/dev/null 2>&1 || continue      # not installed: nothing to hold
+    pacman -Sp --needed --print-format '%n' "$hp" </dev/null >/dev/null 2>&1 && continue  # upgrade works: leave it
+    held_new="$held_new $hp"
+  done
+  if [[ -n "$held_new" ]]; then
+    known_hold="$(pacman-conf IgnorePkg 2>/dev/null || true)"
+    add_hold=""
+    for hp in $held_new; do
+      [[ " $known_hold " == *" $hp "* ]] || add_hold="$add_hold $hp"
+    done
+    if [[ -n "$add_hold" ]]; then
+      conf_set_option IgnorePkg "$HOLD$add_hold" /etc/pacman.conf \
+        || warn "could not add the held packages to pacman.conf"
+      log "held at their working version (their upgrade needs a package with no aarch64 build):$add_hold"
+    fi
+    # And say it where the user reads it, not only in a log.
+    printf 'Hyprland would not upgrade on this machine: the newer version needs\nhyprgraphics, which Arch Linux ARM does not publish for aarch64.\nThe installed Hyprland was kept and is what starts at boot.\n^' \
+      >/etc/omarchy-cmed/held-desktop 2>/dev/null || true
+  fi
+fi
+
 # --- 5. the package set ------------------------------------------------------
 # Computed exactly as Omarchy's own aarch64 installer does it:
 # omarchy-base + omarchy-aarch64, minus omarchy-x86_64-only.
@@ -384,7 +426,7 @@ if (( n > 0 )); then
   # pipewire...) from hyprland, whose libhyprgraphics simply is not published for
   # aarch64. Those are two very different outcomes and the run had no way to
   # tell them apart.
-  want=(); skipped=()
+  want=(); skipped=(); essential=()
   while IFS= read -r p; do
     [[ -n "$p" ]] || continue
     if pacman -Sp --print-format '%n' "$p" </dev/null >/dev/null 2>&1; then
@@ -393,6 +435,27 @@ if (( n > 0 )); then
       skipped+=("$p")
     fi
   done <"$todo"
+
+  # The desktop itself is never skipped quietly.
+  #
+  # Skipping is right for the long tail (a titlebar plugin whose library has no
+  # aarch64 build), and wrong for the one package the machine exists for. If
+  # hyprland is missing, the run must say so in a way nobody can read past - and
+  # then still leave a console, because that is the difference between a bug and
+  # an unusable machine.
+  for p in hyprland Hyprland omarchy; do
+    [[ " ${skipped[*]:-} " == *" $p "* ]] && essential+=("$p")
+  done
+  if (( ${#essential[@]} )); then
+    warn "==========================================================="
+    warn " THE DESKTOP CANNOT BE INSTALLED: ${essential[*]} is not installable"
+    warn " on this architecture. Its dependency graph is not published"
+    warn " for aarch64 by any repository this stick has."
+    warn ""
+    warn " The stick will start on the recovery console instead."
+    warn " Everything else is installed. Detail: /var/log/omarchy-install.log"
+    warn "==========================================================="
+  fi
   log "${#want[@]} of ${#todo[@]} packages can be installed"
   if (( ${#skipped[@]} )); then
     warn "not installable on this architecture (skipped): ${skipped[*]}"
@@ -450,6 +513,17 @@ fi
 # name, so a dependency that exists looked absent. Refreshing and retrying is
 # the whole fix, and it costs a few seconds - far less than sending the user
 # back to ChromeOS to rebuild a stick.
+# Hyprland is what the session starts; `omarchy` is a meta-package that brings
+# it along with everything else. On this architecture the meta-package's graph
+# cannot always be satisfied, while Hyprland itself installs from Omarchy's
+# aarch64 repository. Asking for the compositor explicitly means a stick whose
+# `omarchy` transaction failed still has a compositor - and therefore a desktop.
+install_hyprland_first() {
+  pacman -Qq hyprland >/dev/null 2>&1 && { log "hyprland already installed"; return 0; }
+  install_pkg_stubborn hyprland && { log "hyprland installed (from Omarchy's aarch64 repository)"; return 0; }
+  return 1
+}
+
 install_pkg_stubborn() {
   local p="$1" attempt
   for attempt in 1 2 3; do
@@ -475,6 +549,11 @@ install_pkg_stubborn() {
   done
   return 1
 }
+
+# Before the meta-package, so the compositor is never hostage to it. This does
+# not depend on omarchy_core_ok: that flag is about the meta-package, and the
+# whole point is that the two can disagree.
+install_hyprland_first || true
 
 omarchy_core_ok=1
 for p in omarchy-settings omarchy; do

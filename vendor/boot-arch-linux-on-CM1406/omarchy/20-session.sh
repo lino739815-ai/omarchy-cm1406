@@ -153,13 +153,19 @@ mkdir -p /var/lib/systemd/linger
 WANTS=/etc/systemd/system/multi-user.target.wants
 mkdir -p "$WANTS"
 
-# Which one owns the panel depends on whether Omarchy is actually installed.
-# Enabling omarchy-desktop@ when /usr/bin/omarchy is absent starts a unit whose
-# ExecStart does not exist: systemd gives up, nothing draws, and the result is
-# a black screen with a working kernel - the worst outcome of all. On the
-# fourth real run, "omarchy" could not be installed (libhyprgraphics), so this
-# is the case that has to work.
-if [[ -x /usr/bin/omarchy ]] && pacman -Qq omarchy >/dev/null 2>&1; then
+# Which one owns the panel. The test is Hyprland, not the omarchy package.
+#
+# "omarchy" is a meta-package: on this architecture its own dependency graph is
+# what cannot be resolved (hyprland needs libhyprgraphics, which Arch Linux ARM
+# does not publish). Hyprland itself comes from Omarchy's aarch64 repository and
+# does install, so a stick can have a perfectly good compositor and a failed
+# meta-package. The previous test then chose the console - and the user, who
+# asked for a desktop, got a terminal on a machine that could have drawn.
+#
+# That is the whole point of this project: the desktop starts by itself. The
+# question is therefore "is there a compositor", and nothing else.
+if { command -v Hyprland >/dev/null 2>&1 || [[ -x /usr/bin/Hyprland ]]; } \
+   && command -v uwsm >/dev/null 2>&1; then
   ln -sfn /etc/systemd/system/omarchy-desktop@.service "$WANTS/omarchy-desktop@$U.service"
   rm -f "$WANTS/omarchy-console@$U.service"
   # A desktop that does not come up must hand the machine back to the console.
@@ -169,7 +175,11 @@ if [[ -x /usr/bin/omarchy ]] && pacman -Qq omarchy >/dev/null 2>&1; then
   ln -sfn /etc/systemd/system/omarchy-cmed-fallback.timer     /etc/systemd/system/timers.target.wants/omarchy-cmed-fallback.timer
   log "Omarchy session enabled for $U (fallback to the console armed at 45 s)"
 else
-  warn "omarchy is not installed: enabling the terminal console instead of the Omarchy session"
+  if pacman -Qq omarchy >/dev/null 2>&1; then
+    warn "omarchy is installed but there is no Hyprland on this stick: console instead"
+  else
+    warn "no Hyprland on this stick: enabling the terminal console instead"
+  fi
   ln -sfn /etc/systemd/system/omarchy-console@.service "$WANTS/omarchy-console@$U.service"
   rm -f "$WANTS/omarchy-desktop@$U.service"
   rm -f /etc/systemd/system/timers.target.wants/omarchy-cmed-fallback.timer
