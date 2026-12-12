@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch the desktop's first seconds
+
+[Timer]
+OnBootSec=45s
+AccuracySec=1s
+Unit=omarchy-cmed-fallback.service
+
+[Install]
+WantedBy=timers.target
