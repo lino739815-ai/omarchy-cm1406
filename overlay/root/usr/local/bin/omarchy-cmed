@@ -421,9 +421,16 @@ cmd_desktop() {
   # The payload script is the same one the installer runs: package set, key,
   # mirrors, then the session. It is idempotent, so running it again after a
   # partial failure costs only what is missing.
-  if ! OMARCHY_DEADLINE=600 bash "$payload/install-omarchy.sh"; then
+  # The payload now skips packages that cannot be satisfied rather than failing
+  # the run, so a non-zero exit means something worse than a missing library.
+  # Either way the useful question afterwards is not "did it exit 0" but "is
+  # there a compositor on this machine", and that is what is checked next.
+  OMARCHY_DEADLINE=600 bash "$payload/install-omarchy.sh" || \
+    warn "the installer reported a problem; checking what is actually installed"
+
+  if ! command -v Hyprland >/dev/null 2>&1 && [[ ! -x /usr/bin/Hyprland ]]; then
     say ""
-    die "Omarchy could not be installed. The console still works; nothing was broken. The reason is above, and in /var/log/omarchy-install.log."
+    die "Hyprland is not installed, so there is no desktop to start. The console still works; nothing was broken. The reason is above, and in /var/log/omarchy-install.log."
   fi
 
   say ""

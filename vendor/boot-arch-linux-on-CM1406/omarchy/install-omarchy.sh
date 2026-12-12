@@ -328,7 +328,13 @@ if (( RESUME_SKIP_UPDATE )); then
   log "package database already updated by an earlier attempt; not repeating it"
 else
   log "Updating the rootfs (pacman -Syu) - this is what makes hyprland installable"
-  if pacman -Syu --needed --noconfirm --noprogressbar >>/var/log/omarchy-install.log 2>&1; then
+  # --ignore on the command line as well as in [options]: belt and braces on
+  # the boot path, exactly as the reference installer does it. IgnorePkg in
+  # pacman.conf is the mechanism; this is the same list, stated where a future
+  # pacman.conf rewrite cannot silently drop it.
+  if pacman -Syu --needed --noconfirm --noprogressbar \
+      --ignore linux-aarch64,linux-aarch64-headers,linux-firmware,mkinitcpio,busybox \
+      >>/var/log/omarchy-install.log 2>&1; then
     mkdir -p "$(dirname "$UPDATE_MARKER")" 2>/dev/null || true
     : >"$UPDATE_MARKER" 2>/dev/null || true
     log "rootfs updated"
@@ -368,10 +374,36 @@ log "$n packages to install (the rest is already in the rootfs)"
 if (( n > 0 )); then
   # One transaction, then package by package: one broken dependency must not
   # cost the whole desktop.
-  if ! pacman -S --needed --noconfirm --noprogressbar $(tr '\n' ' ' <"$todo"); then
+  # Which of these can actually be satisfied? Ask before installing, the way
+  # the reference installer does (installable() in install-hyprland.sh): a
+  # package whose dependency does not exist on this architecture is SKIPPED, not
+  # fatal, and one unsatisfiable package no longer refuses the other 160.
+  #
+  # `pacman -Sp` prints the URLs it would download and touches nothing. On the
+  # eighth run this is what separated the packages that matter (waybar, foot,
+  # pipewire...) from hyprland, whose libhyprgraphics simply is not published for
+  # aarch64. Those are two very different outcomes and the run had no way to
+  # tell them apart.
+  want=(); skipped=()
+  while IFS= read -r p; do
+    [[ -n "$p" ]] || continue
+    if pacman -Sp --print-format '%n' "$p" </dev/null >/dev/null 2>&1; then
+      want+=("$p")
+    else
+      skipped+=("$p")
+    fi
+  done <"$todo"
+  log "${#want[@]} of ${#todo[@]} packages can be installed"
+  if (( ${#skipped[@]} )); then
+    warn "not installable on this architecture (skipped): ${skipped[*]}"
+    warn "  these fail on a dependency that is not published for aarch64, not on"
+    warn "  anything this installer can change. The rest of the desktop installs."
+  fi
+
+  if (( ${#want[@]} )) && ! pacman -S --needed --noconfirm --noprogressbar "${want[@]}"; then
     warn "the bulk transaction failed; retrying package by package"
     bad=0; first_bad=""
-    while IFS= read -r p; do
+    for p in "${want[@]}"; do
       [[ -n "$p" ]] || continue
       pacman -Qq -- "$p" >/dev/null 2>&1 && continue
       if pacman -S --needed --noconfirm --noprogressbar "$p" >>/var/log/omarchy-install.log 2>&1; then
@@ -390,7 +422,7 @@ if (( n > 0 )); then
         warn "  rootfs has; a full upgrade (pacman -Syu) is what fixes it, and step 4b"
         warn "  does that on the next run."
       fi
-    done <"$todo"
+    done
     if (( bad > 0 )); then
       warn "$bad package(s) could not be installed (first: $first_bad)"
       warn "  full detail is in /var/log/omarchy-install.log"
