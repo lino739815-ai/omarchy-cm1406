@@ -61,6 +61,30 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — installer le bureau depuis la clé
+
+**La clé démarre.** Cinquième photo de la machine : console active, seatd avec
+`SEATD_VTBOUND=0`, `IgnorePkg` bien vu par pacman, shell sur `asus-cm1406`. Le
+démarrage n'a plus besoin d'être touché.
+
+Ce qui manquait : **rien sur la clé ne permettait d'installer Omarchy**. Les
+listes de paquets vivaient uniquement dans l'installeur, sur le Chromebook ;
+`omarchy-cmed omarchy` sert à remonter le disque interne, pas à installer un
+bureau. La clé bootait donc sur un terminal, sans recours.
+
+- **`omarchy-cmed desktop`** installe Omarchy sur la clé, sans la refaire. Il
+  réutilise le payload que l'installeur a laissé, donc les listes et les
+  gabarits pacman sont ceux de cette version exacte. Il rend ensuite la session
+  Omarchy par défaut et propose de redémarrer. La console continue de
+  fonctionner pendant toute l'opération.
+- **Le payload est conservé** dans `/var/lib/omarchy-cmed/payload` : `/var/tmp`
+  est nettoyé par systemd au bout de 30 jours, et « installer le bureau plus
+  tard » est précisément une opération à un mois d'intervalle.
+- Un test vérifie que le script du payload et celui de l'overlay sont
+  **identiques** : une copie qui diverge est une promesse qui ne tient pas.
+
+86 tests (contre 85).
+
 ## Non publié — IgnorePkg ignoré, et un échec d'Hyprland qui emportait tout
 
 Cinquième essai réel. **Les paquets s'installent enfin** (« omarchy-settings
