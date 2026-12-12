@@ -1,0 +1,13 @@
+[Unit]
+Description=Give the recovery console back if the desktop never came up
+# The machine can only be rescued by the console: ChromeOS's kernel has no VT,
+# so a black screen cannot be switched away from with Ctrl+Alt+F2. Whenever the
+# desktop is made the default session, this timer guarantees that a desktop
+# which fails to start returns the machine to a usable console instead of
+# leaving it dead.
+After=multi-user.target
+ConditionPathExists=/etc/omarchy-cmed/console.env
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/omarchy-cmed/desktop-fallback

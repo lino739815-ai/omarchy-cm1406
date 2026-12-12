@@ -1,0 +1,29 @@
+# Fallback PAM stack for omarchy-desktop@, used when Omarchy's own package did
+# not install /etc/pam.d/omarchy-login.
+#
+# The unit sets PAMName=omarchy-login. If that file is missing, PAM fails, the
+# service fails, Restart=always retries it six times, systemd's StartLimitBurst
+# gives up, and the machine sits on a black screen with no console to switch to
+# (ChromeOS's kernel has no VT). A screen that gives up after six tries is worse
+# than one that explains itself.
+#
+# This is the `login` stack plus the session variables logind needs to record a
+# Wayland session rather than a tty one, so it behaves like Omarchy's real file.
+# omarchy-settings overwrites it with its own copy when it installs.
+auth       required   pam_env.so
+auth       required   pam_nologin.so
+auth       sufficient pam_unix.so try_first_pass nullok
+auth       required   pam_deny.so
+
+account    required   pam_unix.so
+account    optional   pam_systemd.so
+account    required   pam_nologin.so
+
+password   required   pam_unix.so
+
+session    required   pam_limits.so
+session    required   pam_env.so readenv=1
+session    required   pam_env.so readenv=1 envfile=/etc/default/locale
+session    optional   pam_systemd.so
+session    required   pam_unix.so
+session    optional   pam_gnome_keyring.so auto_start

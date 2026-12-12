@@ -51,6 +51,11 @@ for f in \
   usr/local/libexec/omarchy-cmed/cmed-cpu-boost:755 \
   etc/systemd/system/omarchy-desktop@.service:644 \
   etc/systemd/system/omarchy-console@.service:644 \
+  etc/systemd/system/omarchy-cmed-fallback.service:644 \
+  etc/systemd/system/omarchy-cmed-fallback.timer:644 \
+  etc/pam.d/omarchy-login:644 \
+  etc/systemd/journald.conf.d/99-omarchy-cmed.conf:644 \
+  usr/local/libexec/omarchy-cmed/desktop-fallback:755 \
   etc/systemd/system/omarchy-cmed-boot-good.service:644 \
   etc/systemd/system/seatd.service.d/novt.conf:644 \
   etc/tmpfiles.d/omarchy-cmed-seat.conf:644 \
@@ -157,11 +162,17 @@ mkdir -p "$WANTS"
 if [[ -x /usr/bin/omarchy ]] && pacman -Qq omarchy >/dev/null 2>&1; then
   ln -sfn /etc/systemd/system/omarchy-desktop@.service "$WANTS/omarchy-desktop@$U.service"
   rm -f "$WANTS/omarchy-console@$U.service"
-  log "Omarchy session enabled for $U"
+  # A desktop that does not come up must hand the machine back to the console.
+  # There is no VT on this kernel, so a black screen cannot be switched away
+  # from - the sixth run ended exactly there. The timer does the giving back.
+  mkdir -p /etc/systemd/system/timers.target.wants
+  ln -sfn /etc/systemd/system/omarchy-cmed-fallback.timer     /etc/systemd/system/timers.target.wants/omarchy-cmed-fallback.timer
+  log "Omarchy session enabled for $U (fallback to the console armed at 45 s)"
 else
   warn "omarchy is not installed: enabling the terminal console instead of the Omarchy session"
   ln -sfn /etc/systemd/system/omarchy-console@.service "$WANTS/omarchy-console@$U.service"
   rm -f "$WANTS/omarchy-desktop@$U.service"
+  rm -f /etc/systemd/system/timers.target.wants/omarchy-cmed-fallback.timer
   if ! pacman -Qq cage foot >/dev/null 2>&1; then
     warn "and cage/foot are not installed either: the machine may boot to a black screen."
     warn "  Recover from ChromeOS: see docs/RECUPERATION.md."

@@ -323,10 +323,45 @@ fi
 # so a missing dependency of Hyprland took the whole install with it, and the
 # stick was left with no console either. A machine with a broken Hyprland but
 # a working terminal is recoverable in five minutes; a black screen is not.
+# Install one package, and give the package database a chance to be wrong
+# before believing that it cannot be installed.
+#
+# On the sixth real run the dependencies were missing and then, a moment later,
+# the same install went through. That is the signature of a stale sync
+# database: the lists this rootfs downloaded were older than the packages they
+# name, so a dependency that exists looked absent. Refreshing and retrying is
+# the whole fix, and it costs a few seconds - far less than sending the user
+# back to ChromeOS to rebuild a stick.
+install_pkg_stubborn() {
+  local p="$1" attempt
+  for attempt in 1 2 3; do
+    pacman -S --needed --noconfirm --noprogressbar "$p" >>/var/log/omarchy-install.log 2>&1 && return 0
+    (( attempt == 3 )) && break
+    case "$attempt" in
+      1) log "$p: refreshing the package database and retrying"; pacman -Syy --noconfirm >>/var/log/omarchy-install.log 2>&1 || true ;;
+      2) log "$p: installing the dependency the failure named, then retrying"
+         # Name the thing pacman could not resolve, if it named one, and ask for
+         # it directly: on this repository set, hyprgraphics has been seen to be
+         # absent from the resolved set while being installable on its own.
+         local missing
+         missing="$(tail -n 30 /var/log/omarchy-install.log 2>/dev/null \
+           | sed -n 's/.*cannot resolve "\([^"]*\)".*/\1/p' | head -n 1)"
+         missing="${missing%%.so*}"   # libhyprgraphics.so=6-64 -> libhyprgraphics
+         missing="${missing#lib}"     # libhyprgraphics -> hyprgraphics (the package name)
+         if [[ -n "$missing" ]]; then
+           log "$p: asking for $missing directly"
+           pacman -S --needed --noconfirm --noprogressbar "$missing" >>/var/log/omarchy-install.log 2>&1 || true
+         fi
+         ;;
+    esac
+  done
+  return 1
+}
+
 omarchy_core_ok=1
 for p in omarchy-settings omarchy; do
   if pacman -Qq -- "$p" >/dev/null 2>&1; then log "$p already installed"; continue; fi
-  if pacman -S --needed --noconfirm --noprogressbar "$p" >>/var/log/omarchy-install.log 2>&1; then
+  if install_pkg_stubborn "$p"; then
     log "$p installed"
     continue
   fi
@@ -348,22 +383,25 @@ done
 if (( ! omarchy_core_ok )); then
   warn "Omarchy itself is not fully installed: the session below will still be set up,"
   warn "and the terminal console will be kept enabled so the machine boots to something usable."
+fi
 
-  # Second attempt at the console, with the rescue config, at the point where
-  # we know the desktop is not coming. The first attempt (step 2b) runs before
-  # the repositories are fully trusted; this one runs after pacman has
-  # successfully installed several hundred packages, so the network and the
-  # keyring are proven by then.
-  if ! pacman -Qq seatd cage foot >/dev/null 2>&1; then
-    log "Second attempt at the recovery console, now that the network is proven"
-    if pacman --config "$rescue_conf" -S --needed --noconfirm --noprogressbar \
-        seatd cage foot foot-terminfo wpa_supplicant iw pciutils sudo nano \
-        >>/var/log/omarchy-install.log 2>&1; then
-      log "recovery console installed on the second attempt"
-    else
-      warn "still could not install the console; the stick will boot to a black screen"
-      tail -n 8 /var/log/omarchy-install.log 2>/dev/null | sed 's/^/      /' >&2 || true
-    fi
+# The recovery console is installed whether or not the desktop worked.
+#
+# cage appears in no package list; it only ever arrives through the rescue step
+# in 2b, which runs before the repositories are trusted. On the sixth real run
+# the rescue failed at that point, omarchy then succeeded, and the desktop was
+# enabled - so the machine had a compositor that might not come up and, if it
+# did not, nothing at all to fall back to. A desktop is not installed until the
+# way out of it is.
+if ! pacman -Qq seatd cage foot >/dev/null 2>&1; then
+  log "Second attempt at the recovery console, now that the network is proven"
+  if pacman --config "$rescue_conf" -S --needed --noconfirm --noprogressbar \
+      seatd cage foot foot-terminfo wpa_supplicant iw pciutils sudo nano \
+      >>/var/log/omarchy-install.log 2>&1; then
+    log "recovery console installed on the second attempt"
+  else
+    warn "still could not install the console: the desktop will be the only session"
+    tail -n 8 /var/log/omarchy-install.log 2>/dev/null | sed 's/^/      /' >&2 || true
   fi
 fi
 

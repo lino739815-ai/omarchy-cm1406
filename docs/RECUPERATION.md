@@ -78,8 +78,21 @@ utilisateur de la clé (`alarm` sur une clé fabriquée par l'installeur de base
 et :
 
 ```sh
-journalctl -b -u omarchy-desktop --no-pager | tail -100
+omarchy-cmed why          # la raison, en clair, depuis le journal
 omarchy-cmed status
+```
+
+**Le retour au terminal est automatique.** Depuis la sixième version, si le
+bureau ne tourne pas 45 secondes après le démarrage, une minuterie remet la
+console pour le démarrage suivant et écrit la raison dans le journal. Un écran
+noir n'est plus un état dans lequel la machine peut rester : il n'y a pas de VT
+sur ce noyau, donc un écran noir ne se rattrape pas avec Ctrl+Alt+F2.
+
+Le journal est conservé d'un démarrage à l'autre (`Storage=persistent`), donc
+la raison est encore là après un redémarrage :
+
+```sh
+journalctl -b -1 -u omarchy-desktop@alarm.service --no-pager | tail -40
 ```
 
 Quand c'est réglé : `sudo omarchy-cmed display desktop`, puis redémarrez.

@@ -1,0 +1,40 @@
+#!/bin/bash
+# Runs 45 s after boot, but only when the desktop is the session that was asked
+# for. If it is not running by then, the console is given back.
+#
+# Why this exists: the fifth run installed omarchy, the user asked for the
+# desktop, rebooted, and got a black screen - with no VT to switch away from,
+# because ChromeOS's kernel has none. That is unrecoverable from the machine
+# itself. A session that fails is a bug; a machine that cannot be reached
+# afterwards is a trap.
+#
+# Six restarts at RestartSec=2 means a desktop that is merely slow is still
+# climbing at 45 s; one that cannot start is on its sixth or seventh attempt.
+set -u
+PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin
+
+say()  { printf '%s\n' "$*"; }
+
+u="$(cat /var/lib/omarchy-cmed/user 2>/dev/null || echo "${SUDO_USER:-alarm}")"
+mode="$(sed -n 's/^CMED_DISPLAY=//p' /etc/omarchy-cmed/console.env 2>/dev/null || true)"
+
+# Only guard the desktop: asking for the console must never be undone.
+[[ "${mode:-desktop}" == "desktop" ]] || exit 0
+
+# A session that is still restarting is still trying; the burst limit will end
+# it on its own. A running session is the outcome that was asked for.
+if systemctl is-active --quiet "omarchy-desktop@$u.service"; then
+  say "desktop-fallback: omarchy-desktop@$u is running; nothing to do"
+  exit 0
+fi
+
+say "desktop-fallback: omarchy-desktop@$u did not come up 45 s after boot. Giving the console back."
+# The reason is the only thing that makes the next run different from this one.
+journalctl -b -u "omarchy-desktop@$u.service" --no-pager -n 12 2>/dev/null | sed 's/^/  /' || true
+
+printf 'CMED_DISPLAY=console\nCMED_USER=%s\n' "$u" >/etc/omarchy-cmed/console.env
+# --now would start the console with seatd in an unknown state mid-boot; the
+# next boot is what is being rescued here.
+systemctl enable "omarchy-console@$u.service" >/dev/null 2>&1 || true
+systemctl disable "omarchy-desktop@$u.service" >/dev/null 2>&1 || true
+say "desktop-fallback: the next boot will start the console (cage + foot)."

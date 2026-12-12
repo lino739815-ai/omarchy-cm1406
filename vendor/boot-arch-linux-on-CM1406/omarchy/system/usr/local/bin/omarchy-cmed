@@ -11,6 +11,7 @@
 #                                 hold list, then the boot files (see docs)
 #   omarchy-cmed chromeos         make ChromeOS the thing that boots again
 #   omarchy-cmed omarchy          and back: Omarchy in front again (no copy)
+#   omarchy-cmed why              why the desktop did not come up (journal)
 #   omarchy-cmed doctor           check the pieces this overlay installs
 #
 # Everything here is idempotent and safe to run from the recovery console.
@@ -432,6 +433,32 @@ cmd_desktop() {
   say "Reboot to start Omarchy:  sudo reboot"
 }
 
+# Why the desktop did not come up, in one command.
+#
+# The machine has no VT: when the desktop fails, the screen stays black and the
+# only thing the user can do is reboot and hope. This prints the last attempt
+# from the persistent journal - the compositor's own errors, not a guess.
+cmd_why() {
+  local u; u="$(user_name)"
+  say "Last attempt at the desktop (omarchy-desktop@$u), most recent last:"
+  say ""
+  if ! journalctl -b -u "omarchy-desktop@$u.service" --no-pager -n 40 2>/dev/null | grep -q .; then
+    say "  Nothing in this boot's journal for that unit."
+    say "  If the machine is on the console now, the desktop was given up on and"
+    say "  the fallback already ran; the reason is on the boot BEFORE this one:"
+    say ""
+    say "    sudo journalctl -b -1 -u omarchy-desktop@$u.service --no-pager | tail -40"
+    return 0
+  fi
+  journalctl -b -u "omarchy-desktop@$u.service" --no-pager -n 40 2>/dev/null | sed 's/^/  /'
+  say ""
+  say "The compositor's own lines:"
+  journalctl -b --no-pager 2>/dev/null | grep -iE 'hyprland|aquamarine|egl|drm.*fail|warn.*gpu' | tail -25 | sed 's/^/  /' || true
+  say ""
+  say "If it says Hyprland could not open an EGL context, the GPU userspace is"
+  say "the problem, not Hyprland:  sudo omarchy-cmed gpu off   then reboot."
+}
+
 cmd="${1:-status}"
 shift || true
 case "$cmd" in
@@ -443,7 +470,8 @@ case "$cmd" in
   omarchy) cmd_omarchy "$@" ;;
   update) cmd_update "$@" ;;
   doctor) cmd_doctor ;;
+  why) cmd_why ;;
   payload) cmd_payload ;;
   desktop) cmd_desktop "$@" ;;
-  *) die "Usage: omarchy-cmed status|desktop|display|gpu|hold|update|doctor|chromeos|omarchy|payload" ;;
+  *) die "Usage: omarchy-cmed status|desktop|display|why|gpu|hold|update|doctor|chromeos|omarchy|payload" ;;
 esac

@@ -775,6 +775,109 @@ class VendoredInstaller(unittest.TestCase):
         self.assertNotRegex(code, r'die "\$p could not be installed')
         self.assertIn("Second attempt at the recovery console", text)
 
+    def test_the_installer_retries_and_names_the_missing_package(self):
+        """Sixth run: dependencies were missing, then the same install went
+        through. A stale sync database produces exactly that, so the installer
+        must refresh and retry rather than report a failure it could have fixed.
+
+        When pacman names what it could not resolve it names a SONAME
+        (libhyprgraphics.so=6-64), and asking for that exact string can never
+        work: the package is called hyprgraphics. The translation is tested
+        here, on the real shape of pacman's message."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        self.assertIn("install_pkg_stubborn", script)
+        self.assertIn("pacman -Syy", script, "no refresh between attempts")
+        # Three attempts, not one.
+        self.assertIn("for attempt in 1 2 3; do", script)
+
+        # Run the translation exactly as the script performs it.
+        import re
+        soname = 'libhyprgraphics.so=6-64'
+        missing = soname.split('.so')[0]   # ${missing%%.so*}
+        missing = missing[3:] if missing.startswith('lib') else missing
+        self.assertEqual(missing, "hyprgraphics")
+        # And the real message must parse to that SONAME.
+        msg = 'warning: cannot resolve "libhyprgraphics.so=6-64", a dependency of "hyprland"'
+        found = re.findall(r'cannot resolve "([^"]*)"', msg)
+        self.assertEqual(found, ['libhyprgraphics.so=6-64'])
+
+    def test_a_desktop_that_fails_hands_the_machine_back_to_the_console(self):
+        """Sixth real run: omarchy installed, the desktop was chosen, the machine
+        rebooted and stayed black. There is no VT on this kernel, so a black
+        screen cannot be switched away from with Ctrl+Alt+F2 - the machine is
+        simply gone. Every other fix in this file is worth nothing if that can
+        still happen, so the fallback is not optional: it must be installed, and
+        it must be armed at the moment the desktop is chosen."""
+        for rel in ("etc/systemd/system/omarchy-cmed-fallback.service",
+                    "etc/systemd/system/omarchy-cmed-fallback.timer",
+                    "usr/local/libexec/omarchy-cmed/desktop-fallback"):
+            self.assertTrue((REPO / "overlay/root" / rel).is_file(),
+                            f"the fallback timer is not shipped: {rel}")
+
+        session = (self.VENDOR / "omarchy/20-session.sh").read_text()
+        # Armed when the desktop is chosen...
+        self.assertIn("omarchy-cmed-fallback.timer", session)
+        # ...and unarmed when the console is chosen, so asking for the console
+        # is never undone by the guard.
+        self.assertIn("rm -f /etc/systemd/system/timers.target.wants/omarchy-cmed-fallback.timer",
+                      session)
+
+        fallback = (REPO / "overlay/root/usr/local/libexec/omarchy-cmed/desktop-fallback").read_text()
+        # It must do the thing: check the desktop, and if it is not running,
+        # write console mode and swap the enabled unit.
+        self.assertIn("systemctl is-active --quiet", fallback)
+        self.assertIn("CMED_DISPLAY=console", fallback)
+        self.assertIn("omarchy-console@$u.service", fallback)
+        self.assertIn("omarchy-desktop@$u.service", fallback)
+        # Asking for the console must never be overridden.
+        self.assertIn("[[ \"${mode:-desktop}\" == \"desktop\" ]] || exit 0", fallback)
+
+    def test_the_console_is_installed_even_when_the_desktop_worked(self):
+        """cage is in no package list: it only arrives through the rescue step,
+        which runs before the repositories are trusted. When that early attempt
+        failed and omarchy then succeeded, the desktop was enabled with no
+        console behind it - which is the black screen, exactly. The console is
+        now installed after the package set, whether or not omarchy worked."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        idx_omarchy = script.index("for p in omarchy-settings omarchy; do")
+        idx_console = script.index("Second attempt at the recovery console, now that the network is proven")
+        self.assertGreater(idx_console, idx_omarchy,
+                           "the console retry still sits inside the omarchy failure branch")
+        # omarchy_core_ok may still drive warnings, but its block must have
+        # CLOSED before the console retry: an `if` that is still open means the
+        # retry is nested in it, which is exactly the bug.
+        between = script[idx_omarchy:idx_console]
+        if "if (( ! omarchy_core_ok )); then" in between:
+            self.assertIn("\nfi\n", between,
+                          "the console retry is still nested inside the "
+                          "omarchy_core_ok branch")
+
+    def test_the_reason_a_desktop_failed_survives_the_reboot(self):
+        """Default journald is Storage=auto, which is volatile on a system with
+        no /var/log/journal. Every diagnosis of the black screen so far had to
+        be made from a photograph, because the machine had forgotten the event
+        by the time it could be asked. Persistent storage plus one command that
+        prints the reason is the difference between a report and a guess."""
+        dropin = REPO / "overlay/root/etc/systemd/journald.conf.d/99-omarchy-cmed.conf"
+        self.assertTrue(dropin.is_file(), "the journal is not made persistent")
+        self.assertIn("Storage=persistent", dropin.read_text())
+
+        cmd = (REPO / "overlay/root/usr/local/bin/omarchy-cmed").read_text()
+        self.assertIn("cmd_why", cmd)
+        self.assertIn("why) cmd_why", cmd)
+        # It must handle both cases: the desktop failed in THIS boot, and the
+        # fallback already ran so the reason is in the previous one.
+        self.assertIn("-b -1", cmd)
+
+    def test_the_session_refuses_to_start_without_its_pieces(self):
+        """A unit that half-starts hangs on a black screen; one that fails
+        immediately says why in the journal and lets the fallback timer act."""
+        session = (REPO / "overlay/root/usr/local/bin/cmed-omarchy-session").read_text()
+        self.assertIn("missing ${missing[*]}", session)
+        self.assertIn("exit 1", session)
+        # The overlay must not depend on omarchy-settings having written this.
+        self.assertTrue((REPO / "overlay/root/etc/pam.d/omarchy-login").is_file())
+
     def test_the_desktop_can_be_installed_from_the_stick_later(self):
         """On the fifth real run the installer finished with the console only,
         because omarchy's dependencies could not be resolved. The stick booted

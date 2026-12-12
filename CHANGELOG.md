@@ -61,6 +61,41 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — un écran noir ne peut plus rester un écran noir
+
+Sixième essai. Pendant l'installation, des dépendances ont manqué puis se sont
+installées ; la clé a démarré. Le bureau a été installé, la machine
+redémarrée — **écran noir**, sans aucun moyen d'en sortir.
+
+C'est la pire issue possible sur cette machine : le noyau de ChromeOS n'a pas
+de VT, donc Ctrl+Alt+F2 ne donne rien. Seul un redémarrage ramène la main, et
+il ramène le même écran.
+
+Quatre corrections, dans l'ordre de ce qu'elles empêchent :
+
+- **Une minuterie rend la console.** 45 secondes après le démarrage, si
+  `omarchy-desktop@` ne tourne pas, la console (cage + foot) est réactivée pour
+  le démarrage suivant et la raison est écrite dans le journal. Demander la
+  console n'est jamais annulé par cette minuterie.
+- **La console est installée même quand le bureau réussit.** `cage` n'est dans
+  aucune liste de paquets : il n'arrivait que par l'étape de secours, qui tourne
+  avant que les dépôts soient de confiance. Quand elle a échoué et qu'`omarchy` a
+  réussi ensuite, le bureau était activé sans rien derrière. C'était exactement
+  la situation.
+- **La session refuse de démarrer sans ses pièces.** Une unité qui démarre à
+  moitié tourne dans le vide ; une unité qui échoue tout de suite dit pourquoi.
+  Le fichier PAM `omarchy-login`, que l'unité nomme, est désormais fourni en
+  secours par l'overlay au lieu de dépendre d'`omarchy-settings`.
+- **Le journal survit au redémarrage.** `Storage=persistent` : jusqu'ici toutes
+  les causes devaient être devinées à partir d'une photo, la machine ayant déjà
+  oublié ce qui s'était passé.
+
+Et `omarchy-cmed why` imprime la raison en une commande, avec la piste GPU
+(`omarchy-cmed gpu off`) quand Hyprland dit ne pas pouvoir ouvrir de contexte
+EGL.
+
+90 tests (contre 86).
+
 ## Non publié — installer le bureau depuis la clé
 
 **La clé démarre.** Cinquième photo de la machine : console active, seatd avec

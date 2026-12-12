@@ -53,9 +53,25 @@ gpu_note="stock Mesa/Panfrost"
 # omarchy.desktop), so the session is the one Omarchy's login screen would
 # start, with this machine's environment in front of it.
 start_cmd=(uwsm start -g -1 -e -D Hyprland hyprland.desktop)
-command -v uwsm >/dev/null 2>&1 || { echo "cmed-omarchy-session: uwsm is missing" >&2; exit 1; }
-[[ -x /usr/bin/Hyprland || -x /usr/bin/hyprland ]] ||
-  echo "cmed-omarchy-session: Hyprland is not installed; the session will fail" >&2
+# Refuse to start at all when something the session needs is missing. A unit
+# that fails immediately says why in the journal and lets the fallback timer
+# return the console; a unit that half-starts and hangs leaves a black screen
+# that nothing explains.
+missing=()
+command -v uwsm >/dev/null 2>&1 || missing+=(uwsm)
+if [[ ! -x /usr/bin/Hyprland && ! -x /usr/bin/hyprland ]]; then
+  missing+=(Hyprland)
+fi
+if (( ${#missing[@]} )); then
+  echo "cmed-omarchy-session: missing ${missing[*]} - not starting a session that cannot work" >&2
+  echo "cmed-omarchy-session: install them with: sudo omarchy-cmed desktop" >&2
+  exit 1
+fi
+# The unit's PAMName=omarchy-login needs this file; the overlay ships a fallback
+# and omarchy-settings ships the real one, but a package that removed it would
+# otherwise fail here, on a machine with no VT to recover from.
+[[ -r /etc/pam.d/omarchy-login ]] ||
+  echo "cmed-omarchy-session: /etc/pam.d/omarchy-login is missing; the unit's PAM stack will fail" >&2
 
 case "$kernel" in
   *-cros*|*chromeos*)
