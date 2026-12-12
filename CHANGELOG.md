@@ -61,6 +61,33 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — le bureau, d'abord et par défaut
+
+L'exigence, dite depuis le début : **Hyprland installé et démarré tout seul, du
+premier coup.** Trois endroits la contredisaient.
+
+**1. `hyprland` pouvait être sauté.** Le filtre `pacman -Sp` de la version
+précédente est juste pour la longue traîne — un greffon de barre de titre dont la
+bibliothèque n'existe pas en aarch64 — et faux pour le paquet sans lequel la
+machine n'a pas de bureau. `hyprland` est maintenant demandé **explicitement,
+avant le méta-paquet**, et s'il ne peut pas être installé, le message est un
+encadré que personne ne peut lire de travers.
+
+**2. Sa mise à jour impossible n'est plus ignorée, elle est retenue.**
+« cannot be **UPGRADED** » veut dire installé et fonctionnel. Le retenir, comme on
+retient le noyau, garde ce qui marche et arrête de réessayer ce qui ne peut pas
+marcher. Seules les mises à jour réellement cassées sont retenues, et la raison
+est écrite dans `/etc/omarchy-cmed/held-desktop`.
+
+**3. La session se décidait sur `omarchy`, pas sur Hyprland.** `omarchy` est un
+méta-paquet dont le graphe est insatisfiable sur aarch64 — `hyprland` a besoin de
+`libhyprgraphics`, qu'Arch Linux ARM ne publie pas — alors que **Hyprland
+s'installe très bien** depuis le dépôt aarch64 d'Omarchy. Une clé avec un
+compositeur parfaitement fonctionnel était donc envoyée sur la console. La
+question est désormais « y a-t-il un compositeur », et rien d'autre.
+
+100 tests (contre 97).
+
 ## Non publié — un paquet impossible est sauté, pas fatal
 
 Huitième essai. La mise à jour système **a marché** : 158 paquets, `libhyprutils`
