@@ -3,6 +3,8 @@
 # installer's tarkin-display / tarkin-diag / tarkin-update.
 #
 #   omarchy-cmed status           what is running, on which kernel, with which GPU
+#   omarchy-cmed desktop          install Omarchy on this stick, now, without
+#                                 rebuilding it (it boots the console meanwhile)
 #   omarchy-cmed display [MODE]   show or set the next boot: desktop | console
 #   omarchy-cmed gpu [auto|off]   use the Mali userspace or plain llvmpipe
 #   omarchy-cmed update           pacman -Syu, then the Omarchy update, then the
@@ -392,6 +394,44 @@ cmd_payload() {
   fi
 }
 
+# Install Omarchy on this stick, now, without rebuilding it.
+#
+# Needed because the install can finish with the console only: on the fifth
+# real run `omarchy` could not be installed (libhyprgraphics was not resolvable
+# from this stick's repositories), and the installer deliberately continued
+# instead of leaving a black screen. The stick then boots to a working terminal
+# and this command is how the desktop gets added afterwards.
+#
+# It reuses the payload the installer left on the stick, so the package lists
+# and pacman templates are the ones this exact release was built with - not a
+# fresh download that might have moved on.
+cmd_desktop() {
+  need_root "$@"
+  local payload=""
+  for candidate in /var/lib/omarchy-cmed/payload /var/tmp/omarchy-cmed-payload; do
+    if [[ -x "$candidate/install-omarchy.sh" ]]; then payload="$candidate"; break; fi
+  done
+  [[ -n "$payload" ]] || die "The installer payload is gone (looked in /var/lib/omarchy-cmed/payload and /var/tmp/omarchy-cmed-payload). Rebuild the stick with: sudo bash install.sh --fresh /dev/sdX"
+
+  say "Installing Omarchy from $payload"
+  say "  This downloads 3-4 GiB and takes 20 to 60 minutes on Wi-Fi."
+  say "  The terminal console keeps working the whole time; nothing is interrupted."
+  say ""
+  # The payload script is the same one the installer runs: package set, key,
+  # mirrors, then the session. It is idempotent, so running it again after a
+  # partial failure costs only what is missing.
+  if ! OMARCHY_DEADLINE=600 bash "$payload/install-omarchy.sh"; then
+    say ""
+    die "Omarchy could not be installed. The console still works; nothing was broken. The reason is above, and in /var/log/omarchy-install.log."
+  fi
+
+  say ""
+  say "Omarchy is installed. Making it the default session."
+  cmd_display desktop
+  say ""
+  say "Reboot to start Omarchy:  sudo reboot"
+}
+
 cmd="${1:-status}"
 shift || true
 case "$cmd" in
@@ -404,5 +444,6 @@ case "$cmd" in
   update) cmd_update "$@" ;;
   doctor) cmd_doctor ;;
   payload) cmd_payload ;;
-  *) die "Usage: omarchy-cmed status|display|gpu|hold|update|doctor|chromeos|omarchy|payload" ;;
+  desktop) cmd_desktop "$@" ;;
+  *) die "Usage: omarchy-cmed status|desktop|display|gpu|hold|update|doctor|chromeos|omarchy|payload" ;;
 esac

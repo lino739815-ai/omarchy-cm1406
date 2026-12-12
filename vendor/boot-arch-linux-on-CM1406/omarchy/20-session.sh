@@ -61,6 +61,17 @@ done
 
 mkdir -p /var/lib/omarchy-cmed /etc/omarchy-cmed
 printf '%s\n' "$U" >/var/lib/omarchy-cmed/user
+
+# A permanent copy of the payload. The one at /var/tmp/omarchy-cmed-payload is
+# what this install used, but /var/tmp is cleaned by systemd after 30 days, and
+# "install the desktop later" is exactly a month-later operation. Keeping it
+# under /var/lib makes `omarchy-cmed desktop` work at any time, offline.
+if [[ -d "$HERE" && "$HERE" != /var/lib/omarchy-cmed/payload ]]; then
+  rm -rf /var/lib/omarchy-cmed/payload
+  mkdir -p /var/lib/omarchy-cmed/payload
+  cp -a "$HERE/." /var/lib/omarchy-cmed/payload/ 2>/dev/null \
+    || warn "could not keep a copy of the payload in /var/lib/omarchy-cmed/payload"
+fi
 if [[ -f "$HERE/OMARCHY_VERSION" ]]; then
   tr -d '[:space:]' <"$HERE/OMARCHY_VERSION" >/var/lib/omarchy-cmed/omarchy-version
 else

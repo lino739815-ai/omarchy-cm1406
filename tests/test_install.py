@@ -775,6 +775,30 @@ class VendoredInstaller(unittest.TestCase):
         self.assertNotRegex(code, r'die "\$p could not be installed')
         self.assertIn("Second attempt at the recovery console", text)
 
+    def test_the_desktop_can_be_installed_from_the_stick_later(self):
+        """On the fifth real run the installer finished with the console only,
+        because omarchy's dependencies could not be resolved. The stick booted
+        and worked, but nothing on it could install the desktop: the package
+        lists lived only in the installer, which is on the Chromebook, not on
+        the stick. `omarchy-cmed desktop` fixes that, and the payload it needs
+        must be kept somewhere permanent (/var/tmp is cleaned by systemd after
+        30 days, and "install the desktop later" is exactly that)."""
+        cmd = (REPO / "overlay/root/usr/local/bin/omarchy-cmed").read_text()
+        self.assertIn("cmd_desktop", cmd)
+        self.assertIn("desktop) cmd_desktop", cmd)
+        # It reuses the payload rather than reinventing the package set.
+        self.assertIn("install-omarchy.sh", cmd)
+        self.assertIn("/var/lib/omarchy-cmed/payload", cmd)
+
+        session = (self.VENDOR / "omarchy/20-session.sh").read_text()
+        self.assertIn("/var/lib/omarchy-cmed/payload", session,
+                      "the payload is not kept in a permanent location")
+        # And the copy in the payload must be the same script that gets installed.
+        installed = (REPO / "overlay/root/usr/local/bin/omarchy-cmed").read_text()
+        in_payload = (self.VENDOR / "omarchy/system/usr/local/bin/omarchy-cmed").read_text()
+        self.assertEqual(installed, in_payload,
+                         "the payload carries a different omarchy-cmed than the overlay")
+
     def test_the_payload_never_replaces_the_kernel(self):
         text = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
         self.assertIn("IgnorePkg", text)
