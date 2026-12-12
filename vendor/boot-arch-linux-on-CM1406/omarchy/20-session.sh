@@ -54,6 +54,7 @@ for f in \
   etc/systemd/system/omarchy-cmed-fallback.service:644 \
   etc/systemd/system/omarchy-cmed-fallback.timer:644 \
   etc/pam.d/omarchy-login:644 \
+  etc/pam.d/greetd:644 \
   etc/systemd/journald.conf.d/99-omarchy-cmed.conf:644 \
   usr/local/libexec/omarchy-cmed/desktop-fallback:755 \
   etc/systemd/system/omarchy-cmed-boot-good.service:644 \

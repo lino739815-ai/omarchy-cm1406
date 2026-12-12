@@ -627,7 +627,11 @@ class VendoredInstaller(unittest.TestCase):
         text = (self.VENDOR / "install/install-usb.sh").read_text()
         self.assertEqual(text.count("omarchy-cmed: the ONLY change"), 1)
         self.assertEqual(text.count("omarchy-cmed: the second (and last) change"), 1)
-        self.assertEqual(text.count("omarchy-cmed:"), 2, "unexpected extra fork marker")
+        # 2 at first (the payload swap and the session), 3 since the shell
+        # notice that tells the user how to get the desktop. This number is a
+        # guard: it counts the places this fork changes the vendored installer,
+        # so a change of that count must be deliberate.
+        self.assertEqual(text.count("omarchy-cmed:"), 3, "unexpected extra fork marker")
 
     def test_the_chroot_paths_are_fixed(self):
         """in_chroot runs `env -i`, so a payload passed by variable would be
@@ -799,6 +803,74 @@ class VendoredInstaller(unittest.TestCase):
         self.assertIn("omarchy_core_ok=0", code)
         self.assertNotRegex(code, r'die "\$p could not be installed')
         self.assertIn("Second attempt at the recovery console", text)
+
+    def test_the_package_step_does_not_abort_on_its_own_counter(self):
+        """Eleventh run, the line that explains everything:
+
+             /var/lib/omarchy-cmed/payload/install-omarchy.sh: line 525:
+             todo: unbound variable
+
+        `todo` is a file from mktemp, not an array, and ${#todo[@]} on a string
+        is an error under `set -u`. It fired right after "9 packages to
+        install" - so the package step died before installing any of them, and
+        Hyprland was never installed. The command to install the desktop then
+        reported, correctly, that there was none."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        code = "\n".join(l for l in script.splitlines()
+                         if not l.lstrip().startswith("#"))
+        self.assertNotIn("${#todo[@]}", code,
+                         "todo is a file, not an array: this aborts under set -u")
+        # The count must come from the counter that was actually built.
+        self.assertIn('$n packages', code)
+
+    def test_omarchy_login_can_include_greetd_without_greetd(self):
+        """Eleventh run:
+
+             [!] /etc/pam.d/greetd is missing; omarchy-login includes it, so
+                 the session would fail to open
+
+        Omarchy's own omarchy-login begins with `auth include greetd`, written
+        for a machine with a display manager. There is none here, so greetd is
+        not installed and the include fails - and a PAM include of a missing
+        file is fatal, which would have produced the black screen the whole
+        session stack exists to avoid."""
+        for rel in ("overlay/root/etc/pam.d/greetd",):
+            self.assertTrue((REPO / rel).is_file(), f"{rel} is not shipped")
+        greetd = (REPO / "overlay/root/etc/pam.d/greetd").read_text()
+        self.assertIn("pam_unix.so", greetd)
+        # It must be installed together with omarchy-login, or the include fails.
+        session = (self.VENDOR / "omarchy/20-session.sh").read_text()
+        self.assertIn("etc/pam.d/greetd:644", session)
+        self.assertIn("etc/pam.d/omarchy-login:644", session)
+
+    def test_a_stick_without_a_desktop_offers_the_script_that_installs_one(self):
+        """The user's requirement, in their words: the install must leave an
+        install-graphic.sh on the stick that installs Hyprland and Omarchy's
+        desktop later, like the reference project's tarkin-desktop.
+
+        It must be in all three places or it will not be there when needed: the
+        overlay (installed on the stick), rootfs/ (copied by the installer), and
+        the payload (kept at /var/lib/omarchy-cmed/payload for later)."""
+        copies = [
+            REPO / "overlay/root/usr/local/bin/install-graphic.sh",
+            self.VENDOR / "rootfs/usr/local/bin/install-graphic.sh",
+            self.VENDOR / "omarchy/system/usr/local/bin/install-graphic.sh",
+        ]
+        for c in copies:
+            self.assertTrue(c.is_file(), f"missing: {c.relative_to(REPO)}")
+        texts = {c.read_text() for c in copies}
+        self.assertEqual(len(texts), 1, "the copies of install-graphic.sh differ")
+
+        script = copies[0].read_text()
+        self.assertIn("--status", script)
+        self.assertIn("install-omarchy.sh", script)
+        self.assertIn("omarchy-cmed display desktop", script)
+
+        # And the console must say so, in the first shell the user opens.
+        notice = (REPO / "overlay/root/usr/local/libexec/omarchy-cmed/shell-notice").read_text()
+        self.assertIn("install-graphic.sh", notice)
+        usb = (self.VENDOR / "install/install-usb.sh").read_text()
+        self.assertIn("omarchy-cmed/shell-notice", usb)
 
     def test_the_long_extraction_says_that_it_is_moving(self):
         """Tenth run: 30 minutes on "Extracting the Arch Linux ARM rootfs..."

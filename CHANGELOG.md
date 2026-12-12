@@ -61,6 +61,46 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — la ligne 525, et le script qui installe le bureau
+
+Onzième essai. La photo contient la ligne qui explique **tout** :
+
+```
+/var/lib/omarchy-cmed/payload/install-omarchy.sh: line 525: todo: unbound variable
+```
+
+`todo` est un **fichier** (`mktemp`), pas un tableau. L'écrire `${#todo[@]}`
+sous `set -u` est une erreur, et elle a tué l'étape des paquets **juste après**
+avoir affiché « 9 packages to install ». **Hyprland n'a donc jamais été
+installé** — et `install-graphic.sh` avait raison de dire qu'il n'y en avait pas.
+
+Mon erreur, et elle est nette : deux photos disaient « 9 packages to install »
+puis plus rien, et j'ai cherché la cause dans les dépôts au lieu de lire la
+sortie d'erreur qui était à l'écran.
+
+**`/etc/pam.d/greetd` manquait aussi.** `omarchy-login` d'Omarchy commence par
+`auth include greetd` — écrit pour une machine avec gestionnaire de connexion.
+Il n'y en a pas ici, donc `greetd` n'était pas installé et l'`include` échouait.
+Un `include` PAM de fichier absent est fatal : c'était l'écran noir suivant,
+déjà en place.
+
+**Et `install-graphic.sh`, comme demandé.** Sur la clé, dans `/usr/local/bin/`,
+avec la même philosophie que `tarkin-desktop` du projet d'origine : un script
+qu'on lance à la demande, qui installe Hyprland et le bureau d'Omarchy, et qui
+rend le bureau par défaut au démarrage.
+
+```sh
+sudo install-graphic.sh            # installe et démarre sur le bureau
+sudo install-graphic.sh --status   # ce qui démarre au boot
+```
+
+Il est dans les trois endroits où il doit être pour survivre : l'overlay (installé
+sur la clé), `rootfs/` (copié par l'installeur) et le payload (conservé dans
+`/var/lib/omarchy-cmed/payload`). Et la console l'annonce d'elle-même, dans le
+premier shell que l'utilisateur ouvre.
+
+107 tests (contre 104).
+
 ## Non publié — l'étape silencieuse
 
 Dixième essai : **30 minutes bloqué sur « Extracting the Arch Linux ARM

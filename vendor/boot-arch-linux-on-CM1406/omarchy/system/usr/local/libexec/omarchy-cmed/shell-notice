@@ -1,0 +1,29 @@
+#!/bin/bash
+# Printed by every login shell on this stick. Same idea as the reference
+# project's tarkin/shell-notice: the one place a user looks, so the one place
+# worth saying what is missing and what to type.
+#
+# Only shown in the recovery console (it is sourced from a shell there); the
+# desktop has its own first-boot notification.
+set -u
+
+if ! command -v Hyprland >/dev/null 2>&1 && [[ ! -x /usr/bin/Hyprland ]]; then
+  echo "------------------------------------------------------------------------"
+  echo " No graphical desktop is installed on this stick: Omarchy's package"
+  echo " graph (hyprland -> hyprgraphics) could not be resolved when it was built."
+  echo ""
+  echo "   Install it now :  sudo install-graphic.sh"
+  echo "   Why not        :  omarchy-cmed why"
+  echo ""
+  echo " It downloads up to 4 GiB and the terminal keeps working throughout."
+  echo "------------------------------------------------------------------------"
+elif ! systemctl is-enabled --quiet omarchy-desktop@alarm.service 2>/dev/null; then
+  echo "------------------------------------------------------------------------"
+  echo " A desktop is installed but does not start at boot."
+  echo "   Make it start :  sudo omarchy-cmed display desktop   then reboot"
+  echo "------------------------------------------------------------------------"
+fi
+
+if [[ -r /etc/omarchy-cmed/held-desktop ]]; then
+  sed 's/^/   /' /etc/omarchy-cmed/held-desktop
+fi
