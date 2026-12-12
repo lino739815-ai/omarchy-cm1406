@@ -182,7 +182,7 @@ docs/                          installation, récupération, guide, mises à jou
 
 ## Crédits et licences
 
-- La clé de base et son installeur : **codebutnotnerd**, MIT. L'overlay exécute
+- La clé de base et son installeur : **codebutnotnerd (always strikes)**, MIT. L'overlay exécute
   son installeur sans modification et conserve ses fichiers d'exécution.
 - La mise au point MT8189/Omarchy, le schéma de session, `seatd` et le GPU :
   **zoan37**, MIT.
