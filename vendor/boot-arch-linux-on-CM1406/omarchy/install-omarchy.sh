@@ -56,13 +56,36 @@ until curl -fsSI --connect-timeout 5 --max-time 10 https://pkgs.omarchy.org/aarc
 done
 log "pkgs.omarchy.org answers"
 
+# --- 2b. the recovery console, BEFORE anything that can fail -----------------
+# If the Omarchy install fails, the installer still writes a signed kernel and
+# the stick still boots. What it must not boot into is nothing: no seatd, no
+# cage, no foot, no Wi-Fi tool, i.e. a black screen with no way in. These are
+# the same packages upstream's own step installs, and they come from Arch Linux
+# ARM (not from Omarchy), so they can be fetched even when every Omarchy
+# repository is unreachable. A failure here is not fatal: the desktop install
+# below may still succeed.
+if ! pacman -Qq seatd cage foot wpa_supplicant >/dev/null 2>&1; then
+  log "Installing the recovery console first (it must exist even if the desktop fails)"
+  pacman-key --init >/dev/null 2>&1 || warn "pacman-key --init failed"
+  pacman-key --populate archlinuxarm >/dev/null 2>&1 || warn "could not populate archlinuxarm keys"
+  pacman -Sy --needed --noconfirm --noprogressbar seatd cage foot foot-terminfo \
+      wpa_supplicant iw pciutils sudo nano >>/var/log/omarchy-install.log 2>&1 \
+    || warn "the recovery console could not be installed either: the stick would boot to a black screen"
+  # Keep the user in the groups seatd and the console need, before anything else
+  # can fail and leave them without a session.
+  for g in seat video input render audio; do
+    getent group "$g" >/dev/null 2>&1 || groupadd -r "$g" 2>/dev/null || true
+  done
+  [[ -n "$(awk -F: -v g=seat '$1 == "seat" {print $3}' /etc/group)" ]] || printf 'seat:x:986:\n' >>/etc/group
+fi
+
 # --- 3. keyring and repository ----------------------------------------------
 pacman-key --init >/dev/null 2>&1 || warn "pacman-key --init failed"
 pacman-key --populate archlinuxarm >/dev/null 2>&1 || warn "could not populate archlinuxarm keys"
-install -m 644 "$HERE/templates/mirrorlist-$CHANNEL" /etc/pacman.d/mirrorlist \
-  || die "missing $HERE/templates/mirrorlist-$CHANNEL"
-install -m 644 "$HERE/templates/pacman-$CHANNEL.conf" /etc/pacman.conf \
-  || die "missing $HERE/templates/pacman-$CHANNEL.conf"
+install -m 644 "$HERE/templates/aarch64/mirrorlist-$CHANNEL" /etc/pacman.d/mirrorlist \
+  || die "missing $HERE/templates/aarch64/mirrorlist-$CHANNEL"
+install -m 644 "$HERE/templates/aarch64/pacman-$CHANNEL.conf" /etc/pacman.conf \
+  || die "missing $HERE/templates/aarch64/pacman-$CHANNEL.conf"
 log "pacman.conf: Omarchy $CHANNEL aarch64 + Arch Linux ARM"
 
 pacman -Sy --noconfirm --noprogressbar \

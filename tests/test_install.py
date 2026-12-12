@@ -689,6 +689,43 @@ class VendoredInstaller(unittest.TestCase):
             self.assertTrue((rootfs / rel).is_file(), rel)
         self.assertGreaterEqual(len(list(rootfs.rglob("*"))), 30)
 
+    def test_every_overlay_step_can_find_its_libraries(self):
+        """Steps live in install/overlay/steps/ and source "<root>/lib/common.sh".
+        They computed the root as "../..", which is install/ - no lib/ there -
+        so all nine died on line 1 with "lib/common.sh: No such file or
+        directory". This resolves the real directory tree instead of trusting
+        the string."""
+        steps_dir = (REPO / "install/overlay/steps").resolve()
+        self.assertEqual(len(list(steps_dir.glob("[0-9][0-9]-*.sh"))), 9)
+        for step in sorted(steps_dir.glob("[0-9][0-9]-*.sh")):
+            text = step.read_text()
+            m = re.search(r'HERE="\$\(cd "\$\(dirname "\$\{BASH_SOURCE\[0\]\}"\)/([^"]+)"', text)
+            self.assertIsNotNone(m, f"{step.name} does not compute HERE")
+            root = (steps_dir / m.group(1)).resolve()
+            self.assertTrue((root / "lib/common.sh").is_file(),
+                            f"{step.name}: HERE={root} has no lib/common.sh")
+
+    def test_the_omarchy_payload_finds_its_own_files(self):
+        """install-omarchy.sh reads $HERE/templates/<file> and $HERE/lists/<file>
+        at fixed names. It looked in templates/ while the files are in
+        templates/aarch64/, so the install stopped at "cannot stat
+        .../templates/mirrorlist-stable". Every path it reads must resolve."""
+        payload = self.VENDOR / "omarchy"
+        script = (payload / "install-omarchy.sh").read_text()
+        channel = (payload / "OMARCHY_CHANNEL").read_text().strip() or "stable"
+        # The three channel-scoped files, for the channel this release pins.
+        # The script names these with $CHANNEL; the test resolves it the way the
+        # script does, then checks the file is really there.
+        for rel in ("templates/aarch64/mirrorlist-$CHANNEL",
+                    "templates/aarch64/pacman-$CHANNEL.conf",
+                    "lists/omarchy-base.packages",
+                    "lists/omarchy-aarch64.packages",
+                    "lists/omarchy-x86_64-only.packages"):
+            self.assertIn(rel, script, f"install-omarchy.sh does not name {rel}")
+            concrete = rel.replace("$CHANNEL", channel)
+            self.assertTrue((payload / concrete).is_file(),
+                            f"payload is missing {concrete} (named by the script)")
+
     def test_overlay_steps_resolve_to_real_files(self):
         """run-overlay.sh looked for "00-preflight-*.sh" (which does not exist),
         and passed the step_script FUNCTION to ls without calling it, so under
