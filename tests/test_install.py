@@ -775,6 +775,56 @@ class VendoredInstaller(unittest.TestCase):
         self.assertNotRegex(code, r'die "\$p could not be installed')
         self.assertIn("Second attempt at the recovery console", text)
 
+    def test_the_rootfs_is_upgraded_before_hyprland_is_installed(self):
+        """The seventh run's failure, in full:
+
+             warning: cannot resolve "libhyprgraphics.so=6-64", a dependency of "hyprland"
+             warning: cannot resolve "libhyprutils.so=9-64", a dependency of "hyprland"
+             error: failed to prepare transaction (could not satisfy dependencies)
+
+        libhyprutils is hyprland's own library, so hyprland was built against a
+        hyprutils newer than this rootfs had. Installing the package cannot fix
+        that - the other packages are the ones that are too old.
+
+        The reference installer runs `pacman -Syu` at exactly this point in the
+        target, and this payload replaced that command with a package list: the
+        upgrade silently stopped happening. Any test that only looked at the
+        package list would have passed throughout."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        self.assertIn("pacman -Syu --needed --noconfirm --noprogressbar", script,
+                      "the rootfs is never upgraded: hyprland cannot install")
+
+        # It must happen before the package set, or the set installs against
+        # versions that are about to change.
+        idx_update = script.index("pacman -Syu --needed --noconfirm --noprogressbar")
+        idx_set = script.index("# --- 5. the package set")
+        self.assertLess(idx_update, idx_set, "the upgrade runs after the package set")
+
+        # Upstream does exactly this, which is why it works there.
+        usb = (self.VENDOR / "install/install-usb.sh").read_text()
+        self.assertIn("pacman -Syu --noconfirm", usb)
+
+    def test_one_bad_package_does_not_withhold_the_console(self):
+        """The seventh run also printed:
+
+             [!] the recovery console could not be installed: the stick would
+                 boot to a black screen.
+
+        on a stick whose console was one `pacman -S seatd sudo` away. Nine
+        packages went into one transaction, one of them could not be satisfied,
+        and pacman refused all nine - seatd, sudo and the Wi-Fi tools included.
+        The things that make the machine reachable must not be hostage to the
+        library version of a compositor."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        idx = script.index("rescue_ok=0")
+        block = script[idx:idx + 1400]
+        # one package per transaction
+        self.assertIn('for rp in seatd sudo nano wpa_supplicant iw pciutils foot foot-terminfo cage; do', block)
+        # and the survival order: seatd and sudo before cage
+        self.assertLess(block.index("seatd sudo"), block.index("cage"))
+        # The blanket "black screen" claim is gone: it must depend on what is there.
+        self.assertIn("seatd and foot are installed", block)
+
     def test_the_gpu_userspace_is_installed_before_the_session(self):
         """The black screen's most likely remaining cause. Omarchy ships no
         aarch64 GPU userspace for a Mali-G57; the one known to work on this
