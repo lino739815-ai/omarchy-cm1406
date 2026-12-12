@@ -1,3 +1,13 @@
-# Omarchy's mirror of Arch Linux ARM, over HTTPS since the repository databases
-# are unsigned. It keeps Arch Linux ARM's $arch/$repo layout.
-Server = https://arm-stable-mirror.omarchy.org/$arch/$repo
+# Arch Linux ARM's own mirrors, over HTTPS. These are the repositories the
+# reference installer already trusts (it downloads the rootfs from
+# archlinuxarm.org and verifies its signature with the ALARM key), and they
+# publish AAAA *and* A records, so they work on a Wi-Fi link that has no IPv6.
+#
+# Omarchy's own repository (pkgs.omarchy.org) is listed separately in
+# pacman.conf and does not go through this file.
+#
+# Do not use arm-*-mirror.omarchy.org here: as of the first real runs it
+# resolved to IPv6 addresses only, and "could not resolve host" was what
+# pacman reported on the machine while the same name resolved fine elsewhere.
+Server = https://mirror.archlinuxarm.org/$arch/$repo
+Server = https://eu.mirror.archlinuxarm.org/$arch/$repo
