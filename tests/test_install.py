@@ -736,6 +736,45 @@ class VendoredInstaller(unittest.TestCase):
         self.assertIn("http://", block)
         self.assertNotIn("https://mirror.archlinuxarm.org", code_block)
 
+    def test_ignore_pkg_goes_into_the_options_section(self):
+        """Fourth real run: "directive 'IgnorePkg' in section 'alarm' not
+        recognized". Appending to the end of pacman.conf puts the key in the
+        last repository section, where pacman ignores it - so the boot-path
+        hold was silently NOT in effect. It must be written into [options]."""
+        for name in ("omarchy/install-omarchy.sh", "omarchy/20-session.sh"):
+            text = (self.VENDOR / name).read_text()
+            self.assertIn("conf_set_option", text, f"{name} does not use the helper")
+            code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+            # No raw append of IgnorePkg to the end of pacman.conf.
+            self.assertNotRegex(code, r"IgnorePkg[^\n]*>>\s*/etc/pacman\.conf",
+                                f"{name} still appends IgnorePkg to the end of the file")
+            # The helper really inserts after [options].
+            self.assertIn("/^\\[options\\]/ && !done", text,
+                          f"{name}: the helper does not insert into [options]")
+
+    def test_the_console_is_enabled_when_omarchy_is_absent(self):
+        """If omarchy cannot be installed, enabling omarchy-desktop@ starts a
+        unit whose ExecStart does not exist: nothing draws, black screen. On
+        the fourth real run that is exactly what happened. The session step
+        must look at what is actually installed."""
+        text = (self.VENDOR / "omarchy/20-session.sh").read_text()
+        self.assertIn("pacman -Qq omarchy", text)
+        self.assertIn("omarchy-console@$U.service", text)
+        # The desktop link must be inside an if that tested omarchy's presence.
+        desktop = text.index('"$WANTS/omarchy-desktop@$U.service"')
+        test = text.index("-x /usr/bin/omarchy")
+        self.assertLess(test, desktop, "the desktop link is not guarded by an install check")
+
+    def test_a_failed_omarchy_install_does_not_abort(self):
+        """`die` on omarchy's failure left the stick with no desktop AND no
+        console. A machine with a broken Hyprland but a working terminal is
+        recoverable; a black screen is not."""
+        text = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        self.assertIn("omarchy_core_ok=0", code)
+        self.assertNotRegex(code, r'die "\$p could not be installed')
+        self.assertIn("Second attempt at the recovery console", text)
+
     def test_the_payload_never_replaces_the_kernel(self):
         text = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
         self.assertIn("IgnorePkg", text)

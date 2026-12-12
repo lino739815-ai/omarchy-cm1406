@@ -12,6 +12,24 @@ log()  { printf '   %s\n' "$*"; }
 warn() { printf '   [!] %s\n' "$*" >&2; }
 die()  { printf '   [-] %s\n' "$*" >&2; exit 1; }
 
+# Insert a key into pacman's [options] section. Appending to the end of the
+# file puts it in the last repository section, where pacman ignores it:
+#   warning: config file /etc/pacman.conf, line 34: directive 'IgnorePkg' in
+#            section 'alarm' not recognized.
+conf_set_option() {
+  local key="$1" value="$2" f="${3:-/etc/pacman.conf}"
+  [[ -f "$f" ]] || return 1
+  if grep -q "^[[:space:]]*$key[[:space:]]*=" "$f"; then
+    sed -i "s|^[[:space:]]*$key[[:space:]]*=.*|$key = $value|" "$f"
+    return 0
+  fi
+  awk -v k="$key" -v v="$value" '
+    /^\[options\]/ && !done { print; print k " = " v; done = 1; next }
+    { print }
+    END { exit (done ? 0 : 1) }
+  ' "$f" >"$f.cmed" && mv "$f.cmed" "$f" && chmod 644 "$f"
+}
+
 SRC="$HERE/system"
 [[ -d "$SRC" ]] || die "$SRC is missing: the payload was not copied completely"
 U="$(tr -d '[:space:]' <"$HERE/INSTALL_USER" 2>/dev/null)"; U="${U:-alarm}"
@@ -118,8 +136,27 @@ mkdir -p /var/lib/systemd/linger
 # the recovery mode but no longer owns the panel.
 WANTS=/etc/systemd/system/multi-user.target.wants
 mkdir -p "$WANTS"
-ln -sfn /etc/systemd/system/omarchy-desktop@.service "$WANTS/omarchy-desktop@$U.service"
-rm -f "$WANTS/omarchy-console@$U.service" "$WANTS/tarkin-console.service"
+
+# Which one owns the panel depends on whether Omarchy is actually installed.
+# Enabling omarchy-desktop@ when /usr/bin/omarchy is absent starts a unit whose
+# ExecStart does not exist: systemd gives up, nothing draws, and the result is
+# a black screen with a working kernel - the worst outcome of all. On the
+# fourth real run, "omarchy" could not be installed (libhyprgraphics), so this
+# is the case that has to work.
+if [[ -x /usr/bin/omarchy ]] && pacman -Qq omarchy >/dev/null 2>&1; then
+  ln -sfn /etc/systemd/system/omarchy-desktop@.service "$WANTS/omarchy-desktop@$U.service"
+  rm -f "$WANTS/omarchy-console@$U.service"
+  log "Omarchy session enabled for $U"
+else
+  warn "omarchy is not installed: enabling the terminal console instead of the Omarchy session"
+  ln -sfn /etc/systemd/system/omarchy-console@.service "$WANTS/omarchy-console@$U.service"
+  rm -f "$WANTS/omarchy-desktop@$U.service"
+  if ! pacman -Qq cage foot >/dev/null 2>&1; then
+    warn "and cage/foot are not installed either: the machine may boot to a black screen."
+    warn "  Recover from ChromeOS: see docs/RECUPERATION.md."
+  fi
+fi
+rm -f "$WANTS/tarkin-console.service"
 # tarkin-firstboot and tarkin-smooth are the reference installer's own desktop
 # staging (Mali userspace, sound, Hyprland). Omarchy's packages already carry a
 # working session for this board, so those two would only race it for DRM.
@@ -150,10 +187,10 @@ WRAP
 fi
 
 # The boot path, held again: omarchy-apply-pacman renders Omarchy's own
-# pacman.conf over ours and drops any IgnorePkg it finds.
-if ! grep -q '^IgnorePkg' /etc/pacman.conf; then
-  printf '\n# omarchy-cmed: the ChromeOS kernel is the boot path\nIgnorePkg = linux-aarch64 linux-aarch64-headers linux-firmware mkinitcpio busybox\n' >>/etc/pacman.conf
-fi
+# pacman.conf over ours and drops whatever IgnorePkg it finds. It goes into
+# [options], not at the end of the file (see conf_set_option).
+conf_set_option IgnorePkg "linux-aarch64 linux-aarch64-headers linux-firmware mkinitcpio busybox" /etc/pacman.conf \
+  || warn "could not re-apply IgnorePkg: a later pacman -Syu could replace the ChromeOS kernel"
 
 # greetd is what Omarchy's setup enables. This kernel has no VT, so it cannot
 # draw; the unit below takes its place. Removing the enablement keeps boot from
