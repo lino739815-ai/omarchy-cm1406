@@ -61,6 +61,51 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — le certificat TLS, et un secours qui dépendait du problème
+
+Quatrième essai réel. **La clé Omarchy est maintenant acceptée** (« Omarchy's key
+is trusted », sur la photo) : cette partie est réglée. Le blocage a changé de
+nature.
+
+```
+error: failed retrieving file 'core.db' from mirror.archlinuxarm.org
+       : SSL: no alternative certificate subject name matches target hostname
+error: failed retrieving file 'core.db' from eu.mirror.archlinuxarm.org
+       : Could not resolve host: eu.mirror.archlinuxarm.org
+```
+
+Deux choses, sur la même ligne :
+
+- **Le certificat servi pour `mirror.archlinuxarm.org` ne couvre pas ce nom**
+  dans cet environnement. La preuve que ce n'est pas une erreur de ma part :
+  l'installeur de référence, lui, teste la connectivité en **HTTP**
+  (`curl http://mirror.archlinuxarm.org/aarch64/core/core.db`) et jamais en
+  HTTPS. Les miroirs sont donc en HTTP, comme dans la base. Rien n'est perdu :
+  Arch Linux ARM ne signe pas ses bases de dépôt, elles étaient déjà acceptées
+  sans authentification en HTTPS ; ce sont les signatures de **paquets** qui
+  protègent l'installation, et elles restent vérifiées.
+- **`eu.mirror.archlinuxarm.org` n'existe pas** (il a été ajouté par moi, sans
+  vérification). Il est retiré, et le miroir est désormais un seul hôte, celui
+  que l'installeur de référence utilise réellement.
+
+### Le secours dépendait de ce qui était cassé
+
+Le terminal de secours avait déjà sa propre configuration pacman, mais elle
+faisait encore `Include /etc/pacman.d/mirrorlist` — c'est-à-dire exactement les
+hôtes qui venaient d'échouer. Un secours qui dépend de la panne n'est pas un
+secours. Il a maintenant son propre `mirrorlist`, en HTTP, et ne partage plus
+rien avec le chemin principal.
+
+### Les erreurs disent maintenant pourquoi
+
+`pacman -Sy` et l'installation du secours affichent les dernières lignes de
+pacman à l'écran. C'est ce qui manquait : la ligne utile (« SSL: no alternative
+certificate subject name matches ») n'était que dans le journal, et il fallait
+un second voyage jusqu'à la machine pour la lire.
+
+82 tests (contre 81). Le nouveau vérifie que nos miroirs sont **exactement**
+celui que l'installeur de référence teste lui-même.
+
 ## Non publié — la clé Omarchy, le miroir IPv6, et le secours
 
 Troisième essai réel. On arrive enfin jusqu'à pacman. Trois défauts, tous dans la

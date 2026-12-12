@@ -77,8 +77,17 @@ if ! pacman -Qq seatd cage foot wpa_supplicant >/dev/null 2>&1; then
   #
   # Without this, the whole `pacman -S` below failed on the Omarchy key and
   # installed NOTHING: no seatd, no cage, no foot, no Wi-Fi - a black screen.
-  rescue_conf=/etc/pacman.d/omarchy-cmed-rescue.conf
-  mkdir -p /etc/pacman.d
+  # The rescue config must be self-contained: it used to Include
+  # /etc/pacman.d/mirrorlist, which still held whatever the Omarchy template
+  # had written (the hosts that failed with "no alternative certificate subject
+  # name matches"). A rescue path that depends on the thing that is broken is
+  # not a rescue path.
+  rescue_dir=/etc/pacman.d/omarchy-cmed-rescue
+  mkdir -p "$rescue_dir"
+  cat >"$rescue_dir/mirrorlist" <<'RESCUE_MIRRORS'
+Server = http://mirror.archlinuxarm.org/$arch/$repo
+RESCUE_MIRRORS
+  rescue_conf="$rescue_dir/pacman.conf"
   cat >"$rescue_conf" <<'RESCUE'
 [options]
 Architecture = auto
@@ -87,22 +96,23 @@ ParallelDownloads = 5
 SigLevel = Required DatabaseOptional
 LocalFileSigLevel = Optional
 [core]
-Include = /etc/pacman.d/mirrorlist
+Include = /etc/pacman.d/omarchy-cmed-rescue/mirrorlist
 [extra]
-Include = /etc/pacman.d/mirrorlist
+Include = /etc/pacman.d/omarchy-cmed-rescue/mirrorlist
 [alarm]
-Include = /etc/pacman.d/mirrorlist
+Include = /etc/pacman.d/omarchy-cmed-rescue/mirrorlist
 RESCUE
 
-  if [[ ! -s /etc/pacman.d/mirrorlist ]] || ! grep -q '^Server' /etc/pacman.d/mirrorlist; then
-    printf 'Server = https://mirror.archlinuxarm.org/$arch/$repo\n' >/etc/pacman.d/mirrorlist
-  fi
-
   pacman --config "$rescue_conf" -Sy --noconfirm --noprogressbar >>/var/log/omarchy-install.log 2>&1 || true
-  pacman --config "$rescue_conf" -S --needed --noconfirm --noprogressbar \
+  if pacman --config "$rescue_conf" -S --needed --noconfirm --noprogressbar \
       seatd cage foot foot-terminfo wpa_supplicant iw pciutils sudo nano \
-      >>/var/log/omarchy-install.log 2>&1 \
-    || warn "the recovery console could not be installed either: the stick would boot to a black screen"
+      >>/var/log/omarchy-install.log 2>&1; then
+    log "recovery console installed (seatd, cage, foot, Wi-Fi tools, sudo)"
+  else
+    warn "the recovery console could not be installed: the stick would boot to a black screen."
+    warn "  pacman said:"
+    tail -n 6 /var/log/omarchy-install.log 2>/dev/null | sed 's/^/      /' >&2 || true
+  fi
   # Keep the user in the groups seatd and the console need, before anything else
   # can fail and leave them without a session.
   for g in seat video input render audio; do
@@ -201,8 +211,14 @@ else
 fi
 
 log "pacman.conf: Omarchy $CHANNEL aarch64 + Arch Linux ARM"
-pacman -Sy --noconfirm --noprogressbar \
-  || die "pacman -Sy failed: a repository is unreachable. Retry with the same command; it resumes."
+if ! pacman -Sy --noconfirm --noprogressbar; then
+  # Show the actual reason, not just "it failed": on the real runs the useful
+  # line ("SSL: no alternative certificate subject name matches...") was only
+  # in the log file, and finding it needed a second trip to the machine.
+  warn "pacman -Sy failed. pacman said:"
+  pacman -Sy --noconfirm --noprogressbar 2>&1 | tail -n 8 | sed 's/^/      /' >&2 || true
+  die "a repository is unreachable (see above). Fix the network, then run the same command again: it resumes."
+fi
 
 # The keyring package itself, now that its packages can be verified. Only
 # cosmetic by this point: the key is already trusted and signed above.
