@@ -1,0 +1,93 @@
+#!/bin/bash
+# install-graphic.sh - put the graphical desktop on this stick, now, without
+# rebuilding it.
+#
+# Why this exists: the install can finish with the terminal console only, when
+# Omarchy's package graph cannot be resolved on aarch64 at that moment. The
+# machine then boots and works, but there is no desktop - and rebuilding a stick
+# to get one costs two hours of USB writing.
+#
+# This is the same job as the reference project's `tarkin-desktop`: a script on
+# the stick, run by the user, that installs the graphics stack and makes it the
+# session that starts at boot. Unlike tarkin-desktop it installs Omarchy's
+# desktop rather than niri or a bare Hyprland config.
+set -uo pipefail
+
+SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+PAYLOAD=/var/lib/omarchy-cmed/payload
+[[ -x "$PAYLOAD/install-omarchy.sh" ]] && PAYLOAD_OK=1 || PAYLOAD_OK=0
+
+say()  { printf '[*] %s\n' "$*"; }
+ok()   { printf '[+] %s\n' "$*"; }
+warn() { printf '[!] %s\n' "$*" >&2; }
+die()  { printf '[-] %s\n' "$*" >&2; exit 1; }
+need_root() { [[ ${EUID:-$(id -u)} -eq 0 ]] || exec sudo -- "$0" "$@"; }
+
+usage() {
+  cat <<'EOF'
+Usage: sudo install-graphic.sh          install the desktop and start it at boot
+       sudo install-graphic.sh --status  show what starts at boot now
+
+What it does, in order:
+  1. repairs the local package database if an entry is half-written
+  2. brings the rootfs up to date (pacman -Syu), so versions match
+  3. installs Hyprland and Omarchy's desktop packages
+  4. installs the Mali GPU userspace (ChromeOS libmali + EGL shim)
+  5. makes the desktop the session that starts at boot
+
+It is safe to run again: every step is idempotent and only what is missing is
+downloaded. The terminal console keeps working throughout, and if the desktop
+fails to start, a 45 second timer gives the console back automatically.
+EOF
+}
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  --status)
+    echo "what starts at boot:"
+    for u in omarchy-desktop omarchy-console; do
+      if [[ -L "/etc/systemd/system/multi-user.target.wants/$u@$(id -un).service" ]]; then
+        echo "  $u@$(id -un).service  (enabled)"
+      fi
+    done
+    echo "Hyprland: $(command -v Hyprland >/dev/null 2>&1 && Hyprland --version 2>/dev/null | head -1 || echo 'not installed')"
+    echo "Mali launcher: $([[ -x /usr/local/bin/hyprland-mali ]] && echo present || echo absent)"
+    echo "Omarchy: $(pacman -Q omarchy 2>/dev/null || echo 'not installed')"
+    exit 0 ;;
+  "") ;;
+  *) die "unknown argument: $1 (try --help)" ;;
+esac
+
+need_root "$@"
+
+(( PAYLOAD_OK )) || die "the installer payload is gone ($PAYLOAD/install-omarchy.sh is missing).
+Rebuild the stick, or copy it back from the release archive into $PAYLOAD."
+
+say "This downloads up to 4 GiB and can take 20 to 60 minutes on Wi-Fi."
+say "The terminal keeps working the whole time; nothing is interrupted."
+echo
+
+# The payload does all five steps; it is the same code the installer runs, so
+# there is no second path that can disagree with the first.
+if ! bash "$PAYLOAD/install-omarchy.sh"; then
+  warn "the installer reported a problem; checking what is actually on the machine"
+fi
+
+echo
+if command -v Hyprland >/dev/null 2>&1 || [[ -x /usr/bin/Hyprland ]]; then
+  ok "Hyprland is installed."
+  if [[ -L "/etc/systemd/system/multi-user.target.wants/omarchy-desktop@$(id -un).service" ]]; then
+    ok "The desktop starts by itself at boot."
+    say "Reboot:  sudo reboot"
+  else
+    say "Making the desktop the session that starts at boot."
+    omarchy-cmed display desktop || warn "could not switch the session; run: sudo omarchy-cmed display desktop"
+    say "Reboot:  sudo reboot"
+  fi
+else
+  die "Hyprland could not be installed. The terminal still works and nothing was broken.
+The reason is above and in /var/log/omarchy-install.log.
+Two commands that help:
+  omarchy-cmed why
+  pacman -Si hyprland ; pacman -Si hyprgraphics"
+fi

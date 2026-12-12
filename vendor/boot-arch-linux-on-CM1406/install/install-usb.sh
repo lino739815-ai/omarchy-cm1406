@@ -909,6 +909,13 @@ fi
 if ! grep -qs 'tarkin/shell-notice' "$BASHRC"; then
   printf '\n# Tarkin: first-boot progress and boot warnings\n[ -r /usr/local/libexec/tarkin/shell-notice ] && . /usr/local/libexec/tarkin/shell-notice\n' >> "$BASHRC"
 fi
+# omarchy-cmed: the same idea, for the desktop. A stick that booted to a
+# terminal must say, in the first shell the user opens, how to get the desktop
+# and why it is missing. That is the whole difference between a machine that
+# looks broken and one that tells you the next command.
+if ! grep -qs 'omarchy-cmed/shell-notice' "$BASHRC"; then
+  printf '\n# Omarchy CM1406: how to get the desktop\n[ -r /usr/local/libexec/omarchy-cmed/shell-notice ] && . /usr/local/libexec/omarchy-cmed/shell-notice\n' >> "$BASHRC"
+fi
 chown "$ALARM_UID:$ALARM_GID" "$BASHRC"
 mkdir -p "$MNT/etc/tarkin"
 printf 'XKB_DEFAULT_LAYOUT=%s\nTARKIN_SESSION=terminal\nTARKIN_HYPR_RENDER=auto\n' "$KEYMAP" > "$MNT/etc/tarkin/console.env"

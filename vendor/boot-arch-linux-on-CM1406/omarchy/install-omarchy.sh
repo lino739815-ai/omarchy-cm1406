@@ -522,7 +522,10 @@ if (( n > 0 )); then
     warn " Everything else is installed. Detail: /var/log/omarchy-install.log"
     warn "==========================================================="
   fi
-  log "${#want[@]} of ${#todo[@]} packages can be installed"
+  # `todo` is a file from mktemp, not an array. Expanding it as one is an
+  # error under `set -u`, and it aborted the whole package step just after
+  # printing "9 packages to install". The count is a plain variable.
+  log "${#want[@]} of $n packages can be installed"
   if (( ${#skipped[@]} )); then
     warn "not installable on this architecture (skipped): ${skipped[*]}"
     warn "  these fail on a dependency that is not published for aarch64, not on"

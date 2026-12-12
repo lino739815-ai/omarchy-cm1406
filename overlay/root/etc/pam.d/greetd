@@ -1,0 +1,30 @@
+# /etc/pam.d/greetd, without greetd.
+#
+# Omarchy's own /etc/pam.d/omarchy-login begins with `auth include greetd` - it
+# is written for a machine where a display manager opens the session. On this
+# stick the session is started by systemd (omarchy-desktop@, PAMName=
+# omarchy-login) and no display manager exists, so greetd is not installed and
+# that include failed:
+#
+#   [!] /etc/pam.d/greetd is missing; omarchy-login includes it, so the session
+#       would fail to open
+#
+# A PAM include of a missing file is a hard failure, so providing this file is
+# what lets Omarchy's own stack work without greetd. It is the greetd stack with
+# the greetd-specific bits left out: there is no daemon here to authenticate.
+auth       required   pam_env.so
+auth       required   pam_nologin.so
+auth       sufficient pam_unix.so try_first_pass nullok
+auth       required   pam_deny.so
+
+account    required   pam_unix.so
+account    optional   pam_systemd.so
+
+password   required   pam_unix.so
+
+session    required   pam_limits.so
+session    required   pam_env.so readenv=1
+session    required   pam_env.so readenv=1 envfile=/etc/default/locale
+session    optional   pam_systemd.so
+session    required   pam_unix.so
+session    optional   pam_gnome_keyring.so auto_start
