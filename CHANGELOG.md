@@ -61,6 +61,50 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — la clé Omarchy, le miroir IPv6, et le secours
+
+Troisième essai réel. On arrive enfin jusqu'à pacman. Trois défauts, tous dans la
+même zone : la confiance entre pacman et les dépôts.
+
+### La clé Omarchy était signée après l'avoir utilisée
+
+```
+error: omarchy-keyring: signature from "Omarchy (pkgs@omarchy.org)" is unknown trust
+error: File .../omarchy-keyring-...pkg.tar.zst is corrupted (invalid or corrupted package (PGP signature))
+Do you want to delete it? [Y/n] error: failed to commit transaction
+```
+
+`pacman-key --lsign-key` arrivait **après** `pacman -S omarchy-keyring` : la
+transaction qui devait apporter la clé était celle qui en avait besoin. La clé
+est maintenant obtenue et signée **avant** toute lecture d'un paquet Omarchy,
+par deux chemins indépendants de pacman (le fichier `.gpg` livré dans
+`omarchy-keyring`, lu depuis la liste du dépôt ou sa base ; puis un serveur de
+clés). `pacman -Sw` ne pouvait pas servir : il refuse de télécharger un paquet
+qu'il ne peut pas vérifier — exactement le problème.
+
+### Le miroir Arch Linux ARM ne résolvait pas
+
+```
+error: failed retrieving file 'core.db' from arm-stable-mirror.omarchy.org
+       : Could not resolve host: arm-stable-mirror.omarchy.org
+```
+
+Ce nom ne publie que des adresses **IPv6** ; le Wi-Fi de ChromeOS ne route pas
+forcément l'IPv6, d'où « could not resolve host » sur la machine alors que le
+même nom résout ailleurs. Le miroir est maintenant celui d'Arch Linux ARM
+(`mirror.archlinuxarm.org`), qui publie les deux familles d'adresses et que
+l'installeur de référence utilise déjà pour la rootfs.
+
+### Le secours échouait à cause du dépôt Omarchy
+
+Le terminal de secours s'installe en premier — mais sa transaction passait
+encore par `/etc/pacman.conf`, qui contient le dépôt Omarchy. Comme sa clé
+n'était pas fiable, **rien** ne s'installait : ni `seatd`, ni `cage`, ni `foot`,
+ni le Wi-Fi. Le secours utilise maintenant sa propre configuration pacman, avec
+Arch Linux ARM seul, et ne dépend plus d'Omarchy.
+
+81 tests (contre 78).
+
 ## Non publié — trois chemins qui ne désignaient rien
 
 Deuxième essai réel sur le CM1406. La clé a été partitionnée, formatée, la rootfs

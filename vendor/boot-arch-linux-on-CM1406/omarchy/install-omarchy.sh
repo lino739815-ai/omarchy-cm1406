@@ -68,8 +68,40 @@ if ! pacman -Qq seatd cage foot wpa_supplicant >/dev/null 2>&1; then
   log "Installing the recovery console first (it must exist even if the desktop fails)"
   pacman-key --init >/dev/null 2>&1 || warn "pacman-key --init failed"
   pacman-key --populate archlinuxarm >/dev/null 2>&1 || warn "could not populate archlinuxarm keys"
-  pacman -Sy --needed --noconfirm --noprogressbar seatd cage foot foot-terminfo \
-      wpa_supplicant iw pciutils sudo nano >>/var/log/omarchy-install.log 2>&1 \
+
+  # This transaction must not touch Omarchy's repository at all. It is the one
+  # that has to work when everything else is broken, and Omarchy's repository
+  # is precisely what was broken on the first runs (its key was not yet
+  # trusted). A temporary pacman.conf with Arch Linux ARM only, and the
+  # existing mirrorlist, makes this step independent of Omarchy.
+  #
+  # Without this, the whole `pacman -S` below failed on the Omarchy key and
+  # installed NOTHING: no seatd, no cage, no foot, no Wi-Fi - a black screen.
+  rescue_conf=/etc/pacman.d/omarchy-cmed-rescue.conf
+  mkdir -p /etc/pacman.d
+  cat >"$rescue_conf" <<'RESCUE'
+[options]
+Architecture = auto
+CheckSpace
+ParallelDownloads = 5
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+[core]
+Include = /etc/pacman.d/mirrorlist
+[extra]
+Include = /etc/pacman.d/mirrorlist
+[alarm]
+Include = /etc/pacman.d/mirrorlist
+RESCUE
+
+  if [[ ! -s /etc/pacman.d/mirrorlist ]] || ! grep -q '^Server' /etc/pacman.d/mirrorlist; then
+    printf 'Server = https://mirror.archlinuxarm.org/$arch/$repo\n' >/etc/pacman.d/mirrorlist
+  fi
+
+  pacman --config "$rescue_conf" -Sy --noconfirm --noprogressbar >>/var/log/omarchy-install.log 2>&1 || true
+  pacman --config "$rescue_conf" -S --needed --noconfirm --noprogressbar \
+      seatd cage foot foot-terminfo wpa_supplicant iw pciutils sudo nano \
+      >>/var/log/omarchy-install.log 2>&1 \
     || warn "the recovery console could not be installed either: the stick would boot to a black screen"
   # Keep the user in the groups seatd and the console need, before anything else
   # can fail and leave them without a session.
@@ -86,16 +118,98 @@ install -m 644 "$HERE/templates/aarch64/mirrorlist-$CHANNEL" /etc/pacman.d/mirro
   || die "missing $HERE/templates/aarch64/mirrorlist-$CHANNEL"
 install -m 644 "$HERE/templates/aarch64/pacman-$CHANNEL.conf" /etc/pacman.conf \
   || die "missing $HERE/templates/aarch64/pacman-$CHANNEL.conf"
-log "pacman.conf: Omarchy $CHANNEL aarch64 + Arch Linux ARM"
 
+# Omarchy's key, before pacman ever has to judge one of its packages.
+#
+# The first real runs died here:
+#   error: omarchy-keyring: signature from "Omarchy (pkgs@omarchy.org)" is unknown trust
+#   error: File .../omarchy-keyring-...pkg.tar.zst is corrupted (invalid or corrupted package (PGP signature))
+#   Do you want to delete it? [Y/n] error: failed to commit transaction
+#
+# The cause was ordering, not a bad key: the keyring package was installed
+# first and `pacman-key --lsign-key` came after it, so the very transaction
+# that would have brought the key in was the one that needed it. Both paths
+# that make the key trusted are tried before any Omarchy package is read.
+omarchy_key_ok=0
+OMARCHY_KEY=40DFB630FF42BCFFB047046CF0134EE680CAC571
+
+key_present() { pacman-key --list-keys "$OMARCHY_KEY" >/dev/null 2>&1; }
+
+if key_present; then
+  omarchy_key_ok=1
+fi
+
+# Path 1: the key file that omarchy-keyring ships, fetched with curl.
+#
+# Deliberately NOT `pacman -Sw omarchy-keyring`: pacman refuses to download a
+# package it cannot verify, and the whole point of this block is that no
+# Omarchy package can be verified yet. curl has no opinion on signatures.
+#
+# The exact filename carries a version and must not be guessed: it is read out
+# of the repository's package listing, then from the database as a fallback.
+if (( ! omarchy_key_ok )); then
+  tmpk="$(mktemp -d)"
+  kpkg=""
+  # (a) the directory listing, if the repository publishes one
+  listing="$(curl -fsSL --connect-timeout 10 --max-time 60 \
+      "https://pkgs.omarchy.org/$CHANNEL/aarch64/" 2>/dev/null || true)"
+  kname="$(printf '%s\n' "$listing" \
+      | grep -oE 'omarchy-keyring-[0-9][^"<>[:space:]]*\.pkg\.tar\.(zst|xz)' \
+      | head -n1 || true)"
+  [[ -n "$kname" ]] && kpkg="https://pkgs.omarchy.org/$CHANNEL/aarch64/$kname"
+  # (b) the database, which always exists (it was just downloaded by -Sy)
+  if [[ -z "$kpkg" ]] && [[ -f /var/lib/pacman/sync/omarchy.db ]]; then
+    # The database entry is named "omarchy-keyring-<ver>-<rel>"; the package
+    # file adds "-any" before the extension.
+    kver="$(bsdtar -tf /var/lib/pacman/sync/omarchy.db 2>/dev/null \
+        | grep -oE 'omarchy-keyring-[0-9][^/]*' | head -n1 || true)"
+    if [[ -n "$kver" ]]; then
+      kpkg="https://pkgs.omarchy.org/$CHANNEL/aarch64/${kver}-any.pkg.tar.zst"
+    fi
+  fi
+  if [[ -n "$kpkg" ]] && curl -fsSL --connect-timeout 10 --max-time 120 \
+       -o "$tmpk/k.pkg" "$kpkg" 2>/dev/null; then
+    bsdtar -xf "$tmpk/k.pkg" -C "$tmpk" 2>/dev/null || tar -xf "$tmpk/k.pkg" -C "$tmpk" 2>/dev/null || true
+    keyfile="$(find "$tmpk" -name '*.gpg' | head -n1)"
+    if [[ -n "$keyfile" ]] && pacman-key --add "$keyfile" >/dev/null 2>&1; then
+      omarchy_key_ok=1
+      log "Omarchy's key read from $(basename "$kpkg")"
+    fi
+  fi
+  rm -rf "$tmpk"
+fi
+
+# Path 2: a keyserver, if the file was not reachable.
+if (( ! omarchy_key_ok )); then
+  for ks in keyserver.ubuntu.com keys.openpgp.org pgp.mit.edu; do
+    if pacman-key --recv-keys --keyserver "$ks" "$OMARCHY_KEY" >/dev/null 2>&1; then
+      omarchy_key_ok=1; break
+    fi
+  done
+fi
+
+if (( omarchy_key_ok )); then
+  # lsign, not sign: this is a local "I have seen this key and I accept it for
+  # my own machine", which is exactly the trust Omarchy's ISO gives it. It
+  # cannot be done over the network, and it is what turns "unknown trust" into
+  # a package pacman will install.
+  pacman-key --lsign-key "$OMARCHY_KEY" >/dev/null 2>&1 \
+    || warn "the Omarchy key is present but could not be locally signed"
+  log "Omarchy's key is trusted (locally signed)"
+else
+  warn "could not obtain Omarchy's key (file and keyservers): pacman will refuse Omarchy's packages"
+fi
+
+log "pacman.conf: Omarchy $CHANNEL aarch64 + Arch Linux ARM"
 pacman -Sy --noconfirm --noprogressbar \
   || die "pacman -Sy failed: a repository is unreachable. Retry with the same command; it resumes."
 
-pacman -Qq omarchy-keyring >/dev/null 2>&1 || \
-  pacman -S --needed --noconfirm --noprogressbar omarchy-keyring \
-    || die "could not install omarchy-keyring"
-pacman-key --lsign-key 40DFB630FF42BCFFB047046CF0134EE680CAC571 >/dev/null 2>&1 \
-  || warn "could not locally sign Omarchy's key (the shipped keyring is still used)"
+# The keyring package itself, now that its packages can be verified. Only
+# cosmetic by this point: the key is already trusted and signed above.
+if (( omarchy_key_ok )) && ! pacman -Qq omarchy-keyring >/dev/null 2>&1; then
+  pacman -S --needed --noconfirm --noprogressbar omarchy-keyring >/dev/null 2>&1 \
+    || warn "omarchy-keyring could not be installed (the key is already trusted, so this is only cosmetic)"
+fi
 
 # --- 4. hold the boot path ---------------------------------------------------
 # linux-aarch64 IS the ChromeOS kernel here; its firmware drives the panel and

@@ -652,6 +652,61 @@ class VendoredInstaller(unittest.TestCase):
         for rel in re.findall(r'^  (\S+):\d{3} \\$', session, re.M):
             self.assertTrue((payload / "system" / rel).is_file(), rel)
 
+    def test_the_alarm_mirrors_are_not_omarchy_subdomains(self):
+        """arm-stable-mirror.omarchy.org resolved to IPv6 addresses only, and
+        pacman reported "could not resolve host" on the machine while the name
+        resolved fine elsewhere. Arch Linux ARM's own mirrors publish both
+        address families and are the repositories the reference installer
+        already trusts for the rootfs, so that is what the mirrorlist names."""
+        for chan in ("stable", "rc", "edge"):
+            m = (REPO / f"install/templates/pacman/aarch64/mirrorlist-{chan}").read_text()
+            servers = [l.split("=", 1)[1].strip() for l in m.splitlines() if l.startswith("Server")]
+            self.assertTrue(servers, f"mirrorlist-{chan} has no Server line")
+            for s in servers:
+                self.assertNotIn("arm-stable-mirror.omarchy.org", s,
+                                 f"mirrorlist-{chan} still points at the IPv6-only host")
+                self.assertNotIn("arm-rc-mirror.omarchy.org", s)
+                self.assertNotIn("arm-edge-mirror.omarchy.org", s)
+            self.assertTrue(any("archlinuxarm.org" in s for s in servers),
+                            f"mirrorlist-{chan} does not name Arch Linux ARM")
+
+    def test_the_omarchy_key_is_trusted_before_any_omarchy_package(self):
+        """First runs died with "omarchy-keyring: signature ... is unknown
+        trust" followed by "invalid or corrupted package (PGP signature)": the
+        keyring package was being installed before the key was locally signed,
+        so the transaction that would have brought the key in needed the key.
+        The key must be lsign-ed before the first transaction that reads an
+        Omarchy package."""
+        text = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        # Only the live code: comments describe the old failure.
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        # What matters is the first INSTALL of an Omarchy package, not a
+        # mention of its name: the key block legitimately builds the
+        # omarchy-keyring URL before it signs anything.
+        lsign = code.index("--lsign-key")
+        installs = [m.start() for m in re.finditer(r"pacman\s+(-S|--sync)[^\n]*omarchy-keyring", code)]
+        self.assertTrue(installs, "omarchy-keyring is never installed; the key block is gone")
+        self.assertLess(lsign, min(installs),
+                        "the key is signed after the first package that needs it")
+        self.assertIn("keyserver", code)
+        self.assertIn("--add", code, "no local key-file path: keyservers are not always reachable")
+
+    def test_the_recovery_console_does_not_need_omarchys_repository(self):
+        """On the first runs the recovery console installed nothing, because
+        its transaction still had Omarchy's (untrusted) repository in scope and
+        failed on it: no seatd, no cage, no foot, no Wi-Fi, i.e. a black
+        screen. It must run against Arch Linux ARM alone."""
+        text = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        rescue_start = text.index("the recovery console, BEFORE")
+        rescue_end = text.index("keyring and repository")
+        block = text[rescue_start:rescue_end]
+        self.assertIn("omarchy-cmed-rescue.conf", block)
+        self.assertIn('pacman --config "$rescue_conf"', block)
+        # The rescue config must not list Omarchy's repository.
+        conf_start = block.index("<<'RESCUE'")
+        conf_end = block.index("RESCUE\n", conf_start)
+        self.assertNotIn("[omarchy]", block[conf_start:conf_end + 7])
+
     def test_the_payload_never_replaces_the_kernel(self):
         text = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
         self.assertIn("IgnorePkg", text)
