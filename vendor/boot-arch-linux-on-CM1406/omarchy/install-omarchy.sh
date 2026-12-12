@@ -405,6 +405,53 @@ if ! pacman -Qq seatd cage foot >/dev/null 2>&1; then
   fi
 fi
 
+# --- 6b. the Mali GPU userspace ----------------------------------------------
+# Without this, Hyprland comes up on llvmpipe or not at all, and the screen stays
+# black. Omarchy ships no aarch64 GPU userspace for a Mali-G57, and the one that
+# is known to work on this exact board (ChromeOS's own libmali plus a small EGL
+# shim) is produced by the reference installer's install-hyprland.sh, which is
+# already on the stick at /home/alarm/install-hyprland.sh.
+#
+# --gpu-only installs the driver, the launcher (/usr/local/bin/hyprland-mali)
+# and the probe, and touches nothing else: no packages, no config, no display
+# unit. That is exactly the part this fork needs, because the session, the
+# config and the unit are Omarchy's (see cmed-omarchy-session, which already
+# prefers /usr/local/bin/hyprland-mali when it exists).
+#
+# It reads libmali out of the ChromeOS ROOT-A partition, read-only, from the
+# kernel that is already running, so it works on the stick with no second
+# computer. If ChromeOS has been erased, it has nowhere to read from: that is a
+# warning here, not a failure, because a console is still a usable machine.
+mali_ok=0
+if (( omarchy_core_ok )); then
+  mali_launcher=/usr/local/bin/hyprland-mali
+  if [[ -x "$mali_launcher" ]]; then
+    log "the Mali GPU launcher is already installed"
+    mali_ok=1
+  elif [[ -f /home/alarm/install-hyprland.sh ]]; then
+    log "Installing the Mali GPU userspace (libmali from ChromeOS + EGL shim)"
+    # FORCE_BOARD: the check refuses anything but google,tarkin, which is what
+    # this is; on this kernel the board name is not always readable, and
+    # refusing to install the GPU because of that would be worse than useless.
+    # --skip-gpu-test: the probe needs a running compositor to mean anything;
+    # the session below is what actually proves it.
+    if FORCE_BOARD=1 bash /home/alarm/install-hyprland.sh --gpu-only --skip-gpu-test \
+        >>/var/log/omarchy-install.log 2>&1; then
+      [[ -x "$mali_launcher" ]] && mali_ok=1
+      log "Mali GPU userspace installed${mali_ok:+ }"
+    else
+      tail -n 10 /var/log/omarchy-install.log 2>/dev/null | sed 's/^/      /' >&2 || true
+    fi
+    if (( ! mali_ok )); then
+      warn "the Mali GPU userspace could not be installed; Hyprland will have to"
+      warn "  use software rendering. That is slow but it does draw."
+      warn "  Retry on the stick:  sudo bash ~/install-hyprland.sh --gpu-only"
+    fi
+  else
+    warn "/home/alarm/install-hyprland.sh is not on this stick: no Mali userspace"
+  fi
+fi
+
 # --- 7. prove it is Omarchy --------------------------------------------------
 # A repository carrying the right names but not Omarchy's files would pass
 # every check above and produce a black screen.

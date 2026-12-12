@@ -61,6 +61,41 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — le userspace Mali, enfin installé
+
+**La cause probable de l'écran noir, trouvée en lisant le projet d'origine.**
+Son README dit « Hyprland on the Mali-G57 », et il a raison — mais par un
+chemin que ce fork n'empruntait pas.
+
+Le CM1406 a un GPU Mali-G57. Omarchy ne fournit **aucun userspace GPU aarch64**
+pour ce chip. Le seul qui fonctionne sur cette carte est celui de ChromeOS :
+`libmali` extrait de la partition ROOT-A, plus un petit shim EGL. C'est
+`install-hyprland.sh` du projet d'origine qui le fabrique — et ce script était
+**déjà sur la clé**, dans `/home/alarm/`, sans que rien ne l'appelle.
+
+`cmed-omarchy-session` cherchait `/usr/local/bin/hyprland-mali` et ne le trouvait
+jamais : un chemin qui ne pointe sur rien, le défaut récurrent de ce projet.
+
+Désormais, l'étape 6b appelle `install-hyprland.sh --gpu-only --skip-gpu-test` :
+le pilote, le lanceur et la sonde, rien d'autre. `--gpu-only` ne touche ni aux
+paquets, ni à la configuration, ni à l'unité d'affichage — le bureau reste celui
+d'Omarchy. Il lit `libmali` en lecture seule depuis ChromeOS, donc il fonctionne
+depuis la clé, sans second ordinateur.
+
+Si ChromeOS a été effacé, il n'y a plus rien à lire : c'est un avertissement,
+pas un échec, et `omarchy-cmed gpu off` donne le rendu logiciel.
+
+**Et la base passe en v1.70**, qui corrige quatre défauts vus pendant les essais :
+
+- un verrou sur le premier démarrage (deux configurations simultanées corrompaient
+  la base de paquets) ;
+- une attente de `pypi.org` avant d'installer LIEF, avec `tarkin-dns` en secours ;
+- une attente de l'horloge — un Chromebook n'a pas d'horloge sauvegardée, et une
+  date fausse casse HTTPS ;
+- une attente de `pacman` en cours plutôt que de démarrer par-dessus.
+
+93 tests (contre 91).
+
 ## Non publié — un écran noir ne peut plus rester un écran noir
 
 Sixième essai. Pendant l'installation, des dépendances ont manqué puis se sont

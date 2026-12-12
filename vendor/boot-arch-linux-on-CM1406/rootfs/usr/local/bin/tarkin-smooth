@@ -59,7 +59,7 @@ show_status() {
 case "${1:-}" in
   on)
     need_root on
-    [[ -x "$HELPER" ]] || { echo "tarkin-smooth: $HELPER is missing; run install-hyprland.sh from the v1.65 release tree." >&2; exit 1; }
+    [[ -x "$HELPER" ]] || { echo "tarkin-smooth: $HELPER is missing; run install-hyprland.sh from the v1.70 release tree." >&2; exit 1; }
     systemctl daemon-reload
     systemctl enable "$UNIT" || { echo "tarkin-smooth: cannot enable $UNIT." >&2; exit 1; }
     systemctl restart "$UNIT" || { echo "tarkin-smooth: $UNIT does not start; see: journalctl -u $UNIT -b" >&2; exit 1; }
