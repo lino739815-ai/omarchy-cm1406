@@ -61,6 +61,31 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — un paquet impossible est sauté, pas fatal
+
+Huitième essai. La mise à jour système **a marché** : 158 paquets, `libhyprutils`
+résolu, `hyprland` déjà installé. Il ne restait que `hyprgraphics`, et il ne
+peut pas être résolu :
+
+**Arch Linux ARM ne publie aucun paquet `hypr*`.** Vérifié : rien sous
+`core/`, `extra/` ni `alarm/` dans `archlinuxarm/PKGBUILDs`. Omarchy construit
+Hyprland contre une `hyprgraphics` qu'il ne publie pas lui-même. Ce n'est pas
+réparable par un `-Syu`, et ce n'était pas dans le paquet qu'il fallait chercher.
+
+Le projet d'origine avait déjà la réponse : sa fonction `installable()` teste
+chaque paquet avec `pacman -Sp` et **saute** ceux dont les dépendances n'existent
+pas sur l'architecture, au lieu de faire échouer l'ensemble.
+
+- Les 9 paquets restants sont maintenant filtrés avant installation : 8 passent,
+  1 est sauté et **nommé**, avec la raison.
+- Le `-Syu` porte `--ignore` en plus de `IgnorePkg`, comme upstream : une
+  réécriture de `pacman.conf` ne peut plus libérer le noyau en silence.
+- `omarchy-cmed desktop` juge sur ce qui est **installé** (`Hyprland`), pas sur
+  le code de sortie d'un script : une clé avec 158 paquets en place et un seul
+  paquet impossible a un bureau, et le script disait le contraire.
+
+97 tests (contre 95).
+
 ## Non publié — la mise à jour du système, que j'avais supprimée
 
 Septième essai. La photo montre quatre lignes qui n'auraient pas dû exister.

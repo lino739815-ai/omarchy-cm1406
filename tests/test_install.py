@@ -775,6 +775,44 @@ class VendoredInstaller(unittest.TestCase):
         self.assertNotRegex(code, r'die "\$p could not be installed')
         self.assertIn("Second attempt at the recovery console", text)
 
+    def test_a_package_that_cannot_be_satisfied_is_skipped_not_fatal(self):
+        """Eighth run. hyprland is already installed and it is its UPDATE that
+        fails, and the reason is that libhyprgraphics has no aarch64 build at
+        all: Arch Linux ARM publishes no hypr* package (checked: no hyprgraphics
+        under core/, extra/ or alarm/ in archlinuxarm/PKGBUILDs).
+
+        So the previous fix worked - libhyprutils resolved, 158 packages went
+        through - and what remained cannot be fixed by this installer. The
+        reference project handles exactly this class of problem with an
+        installable() function that tests each package with `pacman -Sp` and
+        SKIPS the ones that cannot be satisfied, instead of failing the set."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        self.assertIn("pacman -Sp --print-format '%n'", script,
+                      "packages are not tested before being installed")
+        self.assertIn("want+=(", script)
+        self.assertIn("skipped+=(", script)
+        # The bulk install must use the filtered list, and the per-package
+        # fallback must too, or an unsatisfiable package fails again.
+        self.assertIn('pacman -S --needed --noconfirm --noprogressbar "${want[@]}"', script)
+        self.assertIn('for p in "${want[@]}"; do', script)
+
+        # Upstream's own function, for the same reason.
+        hypr = (self.VENDOR / "install-hyprland.sh").read_text()
+        self.assertIn("installable()", hypr)
+
+    def test_the_boot_path_is_ignored_on_the_command_line_too(self):
+        """--ignore as well as IgnorePkg: the reference installer passes the
+        list explicitly, so a pacman.conf rewrite cannot silently unhold the
+        kernel the stick boots from."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        self.assertIn("--ignore linux-aarch64,linux-aarch64-headers", script)
+        # linux-firmware is in the hold: a -Syu must not take the Wi-Fi away.
+        # Read the real command line, not the comment above it.
+        import re
+        line = [l for l in script.splitlines() if l.strip().startswith("--ignore ")][0]
+        self.assertIn("linux-firmware", line)
+        self.assertIn("linux-aarch64", line)
+
     def test_the_rootfs_is_upgraded_before_hyprland_is_installed(self):
         """The seventh run's failure, in full:
 
