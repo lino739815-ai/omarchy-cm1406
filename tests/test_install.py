@@ -800,6 +800,36 @@ class VendoredInstaller(unittest.TestCase):
         self.assertNotRegex(code, r'die "\$p could not be installed')
         self.assertIn("Second attempt at the recovery console", text)
 
+    def test_the_long_extraction_says_that_it_is_moving(self):
+        """Tenth run: 30 minutes on "Extracting the Arch Linux ARM rootfs..."
+        with nothing else on screen, and no way to tell slow from hung.
+
+        It is the longest step there is - 4.5 GiB and ~30 000 files onto USB -
+        and a slow USB 2 stick legitimately takes hours. The instinct when a
+        step goes silent is to unplug the stick mid-write, which is the one
+        thing that actually destroys the install."""
+        usb = (self.VENDOR / "install/install-usb.sh").read_text()
+        start = usb.index("== Extracting the Arch Linux ARM rootfs")
+        block = usb[start:start + 2200]
+
+        # Something must be printed while it runs, and periodically.
+        self.assertIn("while :; do", block, "no reporter during the extraction")
+        self.assertIn("entries written", block)
+        self.assertIn("sleep 15", block)
+
+        # The reporter must be stopped, whatever happens, or the install hangs
+        # after the extraction with output still scrolling.
+        self.assertIn('kill "$reporter"', block)
+        self.assertIn('wait "$reporter"', block)
+
+        # And the expectation must be stated before the wait, not after.
+        self.assertIn("slow USB 2 one can take 2 hours", block)
+
+        # bsdtar's exit status must be checked: it used to be ignored, so a
+        # failed extraction carried on and produced a stick that could not boot.
+        self.assertIn("bsdtar_status", block)
+        self.assertIn("resumes", block)
+
     def test_a_broken_package_database_entry_is_repaired(self):
         """Ninth run, at the top of a resolution that then failed:
 
