@@ -308,6 +308,41 @@ else
   warn "pacman-conf does not report IgnorePkg: the hold is not in effect"
 fi
 
+# --- 4a. repair the local package database -----------------------------------
+# The ninth run's photo, at the top of a resolution that then failed:
+#
+#   error: could not open file /var/lib/pacman/local/linux-firmware-nvidia-.../desc:
+#          No such file or directory
+#
+# A package directory without its `desc` file is a half-written entry. pacman
+# cannot read the version of that package, so it cannot resolve anything that
+# might involve it, and every transaction fails from then on for a reason that
+# has nothing to do with the package being installed.
+#
+# This happens when an install is interrupted (a dead battery on a Chromebook is
+# enough). The entries carrying a `files` file but no `desc` are the broken ones:
+# `files` is written by a later step than `desc`, so its presence proves the
+# package's files are on disk. Removing only that directory makes pacman forget
+# the package; the next transaction reinstalls it from the repository.
+if [[ -d /var/lib/pacman/local ]]; then
+  db_broken=""
+  for d in /var/lib/pacman/local/*/; do
+    [[ -f "$d/desc" ]] && continue
+    [[ -f "$d/files" ]] || continue
+    db_broken="$db_broken $(basename "$d")"
+  done
+  if [[ -n "$db_broken" ]]; then
+    warn "the local package database has incomplete entries:$db_broken"
+    warn "  removing the broken entries only; the packages are reinstalled below"
+    for e in $db_broken; do
+      rm -rf "/var/lib/pacman/local/$e"
+    done
+    # A database with holes can make pacman complain about its own lock or
+    # version; the packages themselves are still on disk, and are reinstalled.
+    log "removed ${#db_broken} broken package entr(y/ies) from the local database"
+  fi
+fi
+
 # --- 4b. bring the rootfs up to date ----------------------------------------
 # The reference installer runs `pacman -Syu` at this exact point in the target
 # ($MNT), and this payload replaced that command with a list of packages - so
@@ -385,6 +420,37 @@ if (( ! RESUME_SKIP_UPDATE )); then
       >/etc/omarchy-cmed/held-desktop 2>/dev/null || true
   fi
 fi
+
+# --- 4d. name the providers pacman would otherwise ask about ---------------
+# The ninth run stopped on this, in the middle of a resolution:
+#
+#   :: There are 14 providers available for ttf-font:
+#      1) maplemono-nf-cn  2) maplemono-nf-cn-basic  ...
+#   Enter a number (default=1):
+#
+# --noconfirm does not answer that prompt: it is not a yes/no, it is a choice
+# among packages, so pacman waits for input on a terminal that is a log file.
+# The transaction then fails with "failed to prepare transaction", which reads
+# like a dependency problem and is not one.
+#
+# Naming a provider installs the virtual package, after which nothing asks
+# again. noto-fonts and ttf-dejavu are already in the set, so the choice is
+# consistent with what the desktop gets anyway.
+#
+# Install a provider up front, always, for the two virtual packages Omarchy's
+# own dependency graph asks about. Simple on purpose: this must never be the
+# reason an install fails. If the provider is already there nothing happens; if
+# it cannot be installed, pacman will still ask, and the run is no worse than
+# it was before.
+for vp_provider in "ttf-font:noto-fonts" "ttf-font-nerd:ttf-jetbrains-mono-nerd-basic"; do
+  vp="${vp_provider%%:*}"; provider="${vp_provider##*:}"
+  pacman -Qq -- "$vp" >/dev/null 2>&1 && continue
+  pacman -Qq -- "$provider" >/dev/null 2>&1 && pacman -S --needed --noconfirm --noprogressbar "$vp" \
+    >>/var/log/omarchy-install.log 2>&1 && continue
+  if pacman -S --needed --noconfirm --noprogressbar "$provider" >>/var/log/omarchy-install.log 2>&1; then
+    log "installed $provider: it answers the $vp prompt that --noconfirm cannot"
+  fi
+done
 
 # --- 5. the package set ------------------------------------------------------
 # Computed exactly as Omarchy's own aarch64 installer does it:
@@ -521,6 +587,42 @@ fi
 install_hyprland_first() {
   pacman -Qq hyprland >/dev/null 2>&1 && { log "hyprland already installed"; return 0; }
   install_pkg_stubborn hyprland && { log "hyprland installed (from Omarchy's aarch64 repository)"; return 0; }
+
+  # The current hyprland wants a hyphenation library newer than the one the
+  # repositories publish ("hyprgraphics-0.8.0-1 is up to date -- skipping", while
+  # hyprland asks for libhyprgraphics.so=6-64). The newest hyprland then cannot
+  # be satisfied by anything - but an OLDER one, built against the hyprgraphics
+  # that actually exists, can be.
+  #
+  # pacman's cache is not the place to look: it is emptied by the install and
+  # never holds a package that was never downloaded. The package FILE in the
+  # repository is: "download this URL" ignores dependencies and the version is
+  # visible before anything is written.
+  warn "hyprland in the repository needs a newer hyprgraphics than exists here."
+  warn "  Looking for an older hyprland in the repository that fits..."
+  local hypr_url hypr_ver
+  # The last few versions the repository still serves. A rolling repository
+  # keeps the previous ones for exactly this reason.
+  for hypr_ver in $(pacman -Si hyprland 2>/dev/null | sed -n 's/^Version *: *//p' | head -n1 | \
+                     awk -F. '{ if ($3+0 > 0) {
+                                  printf "%s.%s.%d", $1, $2, $3-1
+                                } else if ($2+0 > 0) {
+                                  printf "%s.%d.0", $1, $2-1
+                                } else if ($1+0 > 0) {
+                                  printf "%d.0.0", $1-1
+                                }
+                              }') ; do
+    hypr_url="https://pkgs.omarchy.org/$CHANNEL/aarch64/hyprland-$hypr_ver-1-aarch64.pkg.tar.zst"
+    curl -fsSI --connect-timeout 5 --max-time 15 "$hypr_url" >/dev/null 2>&1 || continue
+    if curl -fsSL --connect-timeout 10 --max-time 300 -o /tmp/hyprland-old.pkg.tar.zst "$hypr_url" 2>/dev/null \
+       && pacman -U --noconfirm --noprogressbar /tmp/hyprland-old.pkg.tar.zst >>/var/log/omarchy-install.log 2>&1; then
+      log "hyprland $hypr_ver installed (an older build whose dependencies exist)"
+      rm -f /tmp/hyprland-old.pkg.tar.zst
+      return 0
+    fi
+  done
+  rm -f /tmp/hyprland-old.pkg.tar.zst 2>/dev/null || true
+  warn "  No older hyprland fits either: the repositories are out of step."
   return 1
 }
 
@@ -565,15 +667,32 @@ for p in omarchy-settings omarchy; do
   omarchy_core_ok=0
   warn "$p could not be installed. pacman said:"
   tail -n 8 /var/log/omarchy-install.log 2>/dev/null | sed 's/^/      /' >&2 || true
-  # Say which package is actually missing, instead of leaving "hyprland".
-  # hyprland needs libhyprgraphics.so=6-64; that comes from hyprgraphics in
-  # the Arch Linux ARM repositories. If it is absent there, no amount of
-  # retrying helps, and the useful action is to install it explicitly.
-  if ! pacman -Si hyprgraphics >/dev/null 2>&1; then
-    warn "hyprgraphics is not in the repositories this stick has. hyprland needs it, and omarchy needs hyprland."
-    warn "  Try, on the stick:  pacman -Sy hyprgraphics  and then run the installer again."
+  # Say precisely which of the three possible problems this is. They look
+  # identical in pacman's output and have completely different fixes:
+  #
+  #   a) the library is not installed at all      -> install it
+  #   b) it is installed, at the wrong version    -> install the version Hyprland
+  #                                                  was built against
+  #   c) the repository has no such package       -> nothing to install
+  #
+  # The ninth run was case (b): "hyprgraphics-0.8.0-1 is up to date -- skipping",
+  # while hyprland wanted libhyprgraphics.so=6-64. An earlier version of this
+  # message said (c) and sent the user looking for a package that was already
+  # there. Never claim a package is missing without looking at what is installed.
+  hp_inst="$(pacman -Q hyprgraphics 2>/dev/null | awk '{print $2}')"
+  if [[ -n "$hp_inst" ]]; then
+    warn "hyprgraphics is installed ($hp_inst) but hyprland was built against a"
+    warn "  different soname (it wants libhyprgraphics.so=6-64). Installing the"
+    warn "  package again cannot help: the versions do not match."
+    warn "  Useful next step, on the stick:"
+    warn "    pacman -Si hyprgraphics      # what the repositories offer"
+    warn "    pacman -Si hyprland          # what it asks for"
+    warn "  If both are the same channel and still disagree, the aarch64 repository"
+    warn "  is out of step with itself and no local fix exists."
+  elif pacman -Si hyprgraphics >/dev/null 2>&1; then
+    warn "hyprgraphics is available but not installed. Try:  pacman -Sy hyprgraphics"
   else
-    warn "hyprgraphics is available but was not selected. Try:  pacman -Sy hyprgraphics"
+    warn "hyprgraphics is in none of the repositories this stick has."
   fi
 done
 

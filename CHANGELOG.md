@@ -61,6 +61,51 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — réparer la base, répondre au prompt, et une erreur de ma part
+
+Neuvième essai. La photo montre trois choses, dont une que j'avais mal lue.
+
+**1. La base de paquets locale est corrompue.**
+
+```
+error: could not open file /var/lib/pacman/local/linux-firmware-nvidia-.../desc
+```
+
+Un dossier de paquet sans son `desc` est une écriture interrompue — une batterie
+qui lâche sur un Chromebook suffit. pacman ne connaît plus la version de ce
+paquet et **toute résolution suivante peut échouer** pour une raison sans rapport
+avec ce qu'on installe. L'étape 4a retire ces entrées seules (celles qui ont
+`files` mais pas `desc` : `files` est écrit après `desc`, donc sa présence prouve
+que les fichiers sont là), et les paquets sont réinstallés ensuite.
+
+**2. `--noconfirm` ne répond pas à « quel fournisseur ? ».**
+
+```
+:: There are 14 providers available for ttf-font:
+Enter a number (default=1):
+```
+
+`--noconfirm` répond oui/non. Il ne peut pas choisir parmi 14 paquets, donc
+pacman attendait sur un terminal qui est un fichier de log, et la transaction
+échouait avec un message qui ressemble à un problème de dépendances. L'étape 4d
+installe `noto-fonts` et `ttf-jetbrains-mono-nerd-basic` d'avance : le paquet
+virtuel existe, la question ne se pose plus.
+
+**3. Mon erreur : `hyprgraphics` existe.**
+
+J'avais conclu qu'il n'avait aucune build aarch64. La photo dit
+`hyprgraphics-0.8.0-1 is up to date -- skipping` : il est **installé**. Le
+problème est une **version** — il fournit une soname différente de
+`libhyprgraphics.so=6-64` qu'exige `hyprland`.
+
+Un paquet manquant et une version trop ancienne se ressemblent dans la sortie de
+pacman et demandent des conseils opposés. Le message regarde désormais ce qui est
+installé avant de conclure, et `hyprland` tente une **version antérieure** du
+dépôt (pas du cache pacman, qui est vide à ce moment) — une build plus ancienne
+peut correspondre à l'`hyprgraphics` qui existe réellement.
+
+103 tests (contre 100).
+
 ## Non publié — le bureau, d'abord et par défaut
 
 L'exigence, dite depuis le début : **Hyprland installé et démarré tout seul, du

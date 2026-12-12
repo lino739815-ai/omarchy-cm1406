@@ -800,6 +800,49 @@ class VendoredInstaller(unittest.TestCase):
         self.assertNotRegex(code, r'die "\$p could not be installed')
         self.assertIn("Second attempt at the recovery console", text)
 
+    def test_a_broken_package_database_entry_is_repaired(self):
+        """Ninth run, at the top of a resolution that then failed:
+
+             error: could not open file /var/lib/pacman/local/linux-firmware-nvidia-.../desc
+
+        A package directory without its `desc` file is half-written. pacman
+        cannot read that package's version, so every later resolution can fail
+        for a reason unrelated to what is being installed. Interrupting an
+        install on a Chromebook is enough to produce it."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        self.assertIn("# --- 4a. repair the local package database", script)
+        self.assertIn("/var/lib/pacman/local", script)
+        # Only the entries with `files` but no `desc`: files proves the package
+        # is really on disk, so removing the entry is safe.
+        block = script[script.index("# --- 4a."):script.index("# --- 4b.")]
+        self.assertIn('[[ -f "$d/desc" ]] && continue', block)
+        self.assertIn('[[ -f "$d/files" ]] || continue', block)
+
+    def test_a_provider_is_named_so_nothing_prompts(self):
+        """--noconfirm answers yes/no questions; it cannot answer "which of
+        these 14 providers?", so pacman waited on a terminal that was a log
+        file and the transaction failed with a message that looks like a
+        dependency problem. Naming a provider installs the virtual package and
+        the prompt never appears."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        self.assertIn("ttf-font:noto-fonts", script)
+        self.assertIn("ttf-font-nerd:ttf-jetbrains-mono-nerd-basic", script)
+
+    def test_the_message_never_claims_a_package_is_missing_without_checking(self):
+        """hyprgraphics IS installed - 0.8.0-1, "up to date". An earlier message
+        said it was absent from every repository, which was wrong and sent the
+        user looking for something already on the machine. A version mismatch
+        and a missing package look identical in pacman's output and need
+        opposite advice."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        self.assertIn("pacman -Q hyprgraphics", script)
+        self.assertIn("but hyprland was built against a", script)
+        # And the older-build fallback must look in the repository, not in a
+        # pacman cache that is empty by the time this runs.
+        self.assertIn("pkgs.omarchy.org", script)
+        idx = script.index("Looking for an older hyprland in the repository")
+        self.assertNotIn("/var/cache/pacman/pkg/hyprland", script[idx:idx + 1200])
+
     def test_an_impossible_upgrade_is_held_not_dropped(self):
         """The eighth photo: "The following packages cannot be UPGRADED" - they
         are installed and they work; it is the new version that cannot be
