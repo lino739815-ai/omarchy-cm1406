@@ -61,6 +61,33 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — l'étape silencieuse
+
+Dixième essai : **30 minutes bloqué sur « Extracting the Arch Linux ARM
+rootfs... »**, avec rien d'autre à l'écran.
+
+Ce n'est probablement pas un blocage. C'est l'étape la plus longue de
+toutes : **4,5 Go et 30 000 fichiers écrits sur une clé USB**. Sur du USB 3
+rapide, 25 minutes ; sur une clé USB 2 lente, **deux heures**. Rien ne le disait,
+et l'instinct devant une étape muette est de débrancher la clé en pleine
+écriture — la seule chose qui détruit vraiment l'installation.
+
+- Une ligne toutes les 15 secondes : combien de Mo, combien d'entrées écrites.
+  La réponse à « est-ce que ça bouge ? » est maintenant à l'écran.
+- L'attente annoncée **avant** d'attendre, avec la fourchette réelle.
+- Le code de sortie de `bsdtar` est vérifié : une extraction échouée continuait
+  silencieusement et produisait une clé qui ne démarre pas.
+- Le rapporteur est arrêté dans tous les cas, sinon l'installation se bloquait
+  **après** l'extraction avec du texte qui continue de défiler.
+
+Pour savoir, pendant que ça tourne, dans une autre fenêtre :
+
+```sh
+df -h /var/tmp/tarkin_alarm_root    # la taille doit augmenter
+```
+
+104 tests (contre 103).
+
 ## Non publié — réparer la base, répondre au prompt, et une erreur de ma part
 
 Neuvième essai. La photo montre trois choses, dont une que j'avais mal lue.

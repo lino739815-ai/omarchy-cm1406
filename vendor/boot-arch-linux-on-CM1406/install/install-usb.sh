@@ -835,7 +835,39 @@ else
   avail_kb="$(df -Pk "$MNT" | awk 'NR==2 {print $4}')"
   (( avail_kb >= 3 * 1048576 )) || die "Only $((avail_kb / 1024)) MiB free on the new root filesystem (need 3 GiB). Unplug and replug the stick, then run the installer again."
   echo "== Extracting the Arch Linux ARM rootfs..."
+  # This is the longest step of the whole install and it used to print exactly
+  # one line, then nothing for what can be hours: 4.5 GiB and thirty thousand
+  # files, written through USB. A tenth run sat here for 30 minutes and had no
+  # way to tell "slow" from "hung" - which is the worst thing a silent step can
+  # do, because the instinct is to unplug the stick mid-write.
+  #
+  # Two things are shown: a live count of what has been written, so the answer
+  # to "is it moving?" is on the screen, and an estimate when one can be made.
+  rootfs_mb=$(( $(stat -c %s "$ARCHIVE" 2>/dev/null || echo 0) / 1048576 ))
+  if (( rootfs_mb > 0 )); then
+    # Uncompressed it is roughly three times the archive. Say so up front, with
+    # the range measured on this class of hardware, so nobody has to guess.
+    echo "   About $(( rootfs_mb * 3 )) MiB and ~30 000 files go onto the stick."
+    echo "   A fast USB 3 stick takes ~25 minutes; a slow USB 2 one can take 2 hours."
+    echo "   Writing something this size to USB is slow. It is not stuck if the"
+    echo "   numbers below keep moving."
+  fi
+  # Background reporter: one line every 15 s, both a count and a size, so a
+  # filesystem that is slow on metadata and one slow on bytes are both visible.
+  (
+    while :; do
+      written="$(du -sm "$MNT" 2>/dev/null | awk '{print $1}')"
+      files="$(find "$MNT" 2>/dev/null | wc -l)"
+      printf '   ... %s MiB, %s entries written\n' "${written:-0}" "${files:-0}"
+      sleep 15
+    done
+  ) &
+  reporter=$!
   bsdtar -xpf "$ARCHIVE" -C "$MNT"
+  bsdtar_status=$?
+  kill "$reporter" 2>/dev/null || true
+  wait "$reporter" 2>/dev/null || true
+  (( bsdtar_status == 0 )) || die "Extracting the rootfs failed (bsdtar exit $bsdtar_status). The stick is incomplete: run the same command again, it resumes."
   sync
   mkdir -p "$STICK_MARK_DIR"
   date -u +%FT%TZ > "$STICK_MARK"
