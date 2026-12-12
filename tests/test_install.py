@@ -670,6 +670,22 @@ class VendoredInstaller(unittest.TestCase):
             self.assertTrue(any("archlinuxarm.org" in s for s in servers),
                             f"mirrorlist-{chan} does not name Arch Linux ARM")
 
+    def test_the_alarm_mirror_is_the_one_the_installer_itself_uses(self):
+        """The reference installer probes connectivity with
+        `curl http://mirror.archlinuxarm.org/aarch64/core/core.db`. Using any
+        other scheme or host for the package databases risks a failure mode the
+        installer already knows to avoid, which is exactly what happened:
+        HTTPS gave "SSL: no alternative certificate subject name matches"."""
+        boot = (self.VENDOR / "install/install-usb.sh").read_text()
+        # The reference's own choice, quoted so this test fails if it changes.
+        self.assertIn("http://mirror.archlinuxarm.org/aarch64/core/core.db", boot)
+        for chan in ("stable", "rc", "edge"):
+            m = (REPO / f"install/templates/pacman/aarch64/mirrorlist-{chan}").read_text()
+            servers = [l.split("=", 1)[1].strip() for l in m.splitlines() if l.startswith("Server")]
+            self.assertEqual(servers, ["http://mirror.archlinuxarm.org/$arch/$repo"],
+                             f"mirrorlist-{chan} does not name exactly the mirror the installer uses")
+            self.assertNotIn("https://", "\n".join(servers))
+
     def test_the_omarchy_key_is_trusted_before_any_omarchy_package(self):
         """First runs died with "omarchy-keyring: signature ... is unknown
         trust" followed by "invalid or corrupted package (PGP signature)": the
@@ -700,12 +716,25 @@ class VendoredInstaller(unittest.TestCase):
         rescue_start = text.index("the recovery console, BEFORE")
         rescue_end = text.index("keyring and repository")
         block = text[rescue_start:rescue_end]
-        self.assertIn("omarchy-cmed-rescue.conf", block)
-        self.assertIn('pacman --config "$rescue_conf"', block)
-        # The rescue config must not list Omarchy's repository.
+        self.assertIn("pacman --config", block)
+        self.assertIn("omarchy-cmed-rescue", block)
+        # 1. The rescue config must not list Omarchy's repository.
         conf_start = block.index("<<'RESCUE'")
         conf_end = block.index("RESCUE\n", conf_start)
         self.assertNotIn("[omarchy]", block[conf_start:conf_end + 7])
+        # 2. It must not reuse the main mirrorlist either: on the third real run
+        # the rescue config had its own [core]/[extra]/[alarm] but still
+        # Included /etc/pacman.d/mirrorlist, which held the hosts that were
+        # failing with "no alternative certificate subject name matches". The
+        # rescue path depended on the thing that was broken.
+        self.assertIn("omarchy-cmed-rescue/mirrorlist", block,
+                      "the rescue config reuses the main mirrorlist")
+        code_block = "\n".join(l for l in block.splitlines() if not l.lstrip().startswith("#"))
+        self.assertNotIn("Include = /etc/pacman.d/mirrorlist", code_block,
+                         "the rescue config still Includes the main mirrorlist")
+        # 3. Its mirrors must work without TLS, since the TLS name is what broke.
+        self.assertIn("http://", block)
+        self.assertNotIn("https://mirror.archlinuxarm.org", code_block)
 
     def test_the_payload_never_replaces_the_kernel(self):
         text = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()

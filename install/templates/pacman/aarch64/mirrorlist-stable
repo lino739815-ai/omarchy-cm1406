@@ -1,13 +1,23 @@
-# Arch Linux ARM's own mirrors, over HTTPS. These are the repositories the
-# reference installer already trusts (it downloads the rootfs from
-# archlinuxarm.org and verifies its signature with the ALARM key), and they
-# publish AAAA *and* A records, so they work on a Wi-Fi link that has no IPv6.
+# Arch Linux ARM's own mirror, over HTTP.
 #
-# Omarchy's own repository (pkgs.omarchy.org) is listed separately in
-# pacman.conf and does not go through this file.
+# Not HTTPS, deliberately. On the third real run pacman reported, for every
+# repository:
+#     error: failed retrieving file 'core.db' from mirror.archlinuxarm.org
+#            : SSL: no alternative certificate subject name matches target
+#              hostname 'mirror.archlinuxarm.org'
+# so whatever certificate is served for that name does not cover it in this
+# environment. The reference installer this release is vendored from agrees:
+# it probes connectivity with
+#     curl http://mirror.archlinuxarm.org/aarch64/core/core.db
+# (install/install-usb.sh, "Checking network access to the Arch Linux ARM
+# package mirror") - never https.
 #
-# Do not use arm-*-mirror.omarchy.org here: as of the first real runs it
-# resolved to IPv6 addresses only, and "could not resolve host" was what
-# pacman reported on the machine while the same name resolved fine elsewhere.
-Server = https://mirror.archlinuxarm.org/$arch/$repo
-Server = https://eu.mirror.archlinuxarm.org/$arch/$repo
+# Nothing is lost: Arch Linux ARM does not sign its repository databases, so
+# they were already accepted unauthenticated over HTTPS. Package signatures
+# are still checked against pacman's keyring, and that is what protects the
+# install.
+#
+# A second host is deliberately NOT listed. eu.mirror.archlinuxarm.org does not
+# resolve at all, and a mirror whose layout has not been verified would only
+# move the failure one line down.
+Server = http://mirror.archlinuxarm.org/$arch/$repo
