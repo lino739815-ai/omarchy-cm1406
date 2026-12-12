@@ -61,6 +61,44 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — la mise à jour du système, que j'avais supprimée
+
+Septième essai. La photo montre quatre lignes qui n'auraient pas dû exister.
+
+```
+warning: cannot resolve "libhyprgraphics.so=6-64", a dependency of "hyprland"
+warning: cannot resolve "libhyprutils.so=9-64",    a dependency of "hyprland"
+error: failed to prepare transaction (could not satisfy dependencies)
+[-] the recovery console could not be installed: the stick would boot to a black screen.
+```
+
+**`libhyprutils` est la propre bibliothèque de Hyprland.** Si elle manque,
+Hyprland a été compilé contre une version plus récente que celle de la clé.
+Installer Hyprland ne peut pas régler ça : ce sont les *autres* paquets qui sont
+trop vieux.
+
+Le projet d'origine exécute `pacman -Syu` à cet endroit exact, dans la cible.
+**Ce payload avait remplacé cette commande par une liste de paquets** — et la
+mise à jour complète a donc silencieusement disparu. C'est ma régression, et
+aucun test qui ne regardait que la liste ne pouvait la voir.
+
+Trois corrections :
+
+- **Étape 4b : `pacman -Syu`** avant la liste de paquets, une seule fois, avec un
+  marqueur pour que la reprise ne la repaie pas (`--refresh` la force). Sûre :
+  la retenue du noyau est déjà posée en étape 4 et vérifiée par `pacman-conf`,
+  et `linux-firmware` est dedans — le Wi-Fi ne sera pas cassé.
+- **Le secours, un paquet à la fois.** Neuf paquets dans une transaction : un
+  seul insatisfiable et pacman refusait les neuf, `seatd` et `sudo` compris.
+  « The stick would boot to a black screen » était imprimé sur une clé dont la
+  console tenait à un `pacman -S seatd sudo`. Maintenant, `seatd`, `sudo` et les
+  outils Wi-Fi passent **en premier**, et le message dit ce qui reste.
+- **La cascade est expliquée, pas répétée.** Quatre cents lignes de « could not
+  install » enterraient la cause. La première erreur affiche maintenant la sortie
+  de pacman et nomme le remède.
+
+95 tests (contre 93).
+
 ## Non publié — le userspace Mali, enfin installé
 
 **La cause probable de l'écran noir, trouvée en lisant le projet d'origine.**

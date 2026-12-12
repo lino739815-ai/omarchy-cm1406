@@ -23,6 +23,20 @@
 
 set -uo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+# A full `pacman -Syu` is what makes hyprland installable (see 4b), but it is a
+# download of everything the rootfs is behind by, and paying for it twice on a
+# resume helps nobody. A marker file records that it succeeded once; --refresh
+# forces it again. The file lives in /var of the target, so it survives a crash
+# mid-install and is gone when the stick is rebuilt.
+UPDATE_MARKER=/var/lib/omarchy-cmed/rootfs-updated
+RESUME_SKIP_UPDATE=0
+case "${1:-}" in
+  --refresh) rm -f "$UPDATE_MARKER" ;;
+esac
+# The marker alone is enough: it is written only after a full upgrade returned
+# 0, so its presence means the work was done.
+[[ -e "$UPDATE_MARKER" ]] && RESUME_SKIP_UPDATE=1
 log()  { printf '   %s\n' "$*"; }
 warn() { printf '   [!] %s\n' "$*" >&2; }
 die()  { printf '   [-] %s\n' "$*" >&2; exit 1; }
@@ -130,14 +144,38 @@ Include = /etc/pacman.d/omarchy-cmed-rescue/mirrorlist
 RESCUE
 
   pacman --config "$rescue_conf" -Sy --noconfirm --noprogressbar >>/var/log/omarchy-install.log 2>&1 || true
-  if pacman --config "$rescue_conf" -S --needed --noconfirm --noprogressbar \
-      seatd cage foot foot-terminfo wpa_supplicant iw pciutils sudo nano \
-      >>/var/log/omarchy-install.log 2>&1; then
-    log "recovery console installed (seatd, cage, foot, Wi-Fi tools, sudo)"
+  # One package at a time, and seatd/sudo/Wi-Fi FIRST.
+  #
+  # This used to be a single transaction of nine packages, and on the seventh run
+  # one of them could not be satisfied (a dependency pinned to a newer hyprutils
+  # than the rootfs had), so pacman refused the whole transaction: seatd, sudo,
+  # wpa_supplicant and the terminal were all withheld because of hyprland's
+  # library. "The stick would boot to a black screen" was printed on a stick
+  # whose console was one `pacman -S seatd sudo` away.
+  #
+  # Order matters as much as the split: the things that make the machine
+  # reachable go in first, so a later failure cannot take them away.
+  rescue_ok=0; rescue_bad=""
+  for rp in seatd sudo nano wpa_supplicant iw pciutils foot foot-terminfo cage; do
+    if pacman --config "$rescue_conf" -S --needed --noconfirm --noprogressbar "$rp" \
+        >>/var/log/omarchy-install.log 2>&1; then
+      rescue_ok=$(( rescue_ok + 1 ))
+    else
+      rescue_bad="$rescue_bad $rp"
+    fi
+  done
+  if [[ -z "$rescue_bad" ]]; then
+    log "recovery console installed (seatd, sudo, cage, foot, Wi-Fi tools)"
   else
-    warn "the recovery console could not be installed: the stick would boot to a black screen."
+    warn "the recovery console is incomplete. Could not install:$rescue_bad"
     warn "  pacman said:"
     tail -n 6 /var/log/omarchy-install.log 2>/dev/null | sed 's/^/      /' >&2 || true
+    # Say what the user still has, rather than a blanket "black screen".
+    if pacman -Qq seatd foot >/dev/null 2>&1; then
+      warn "  seatd and foot are installed: the console can still come up."
+    else
+      warn "  without seatd and foot the stick will boot to a black screen."
+    fi
   fi
   # Keep the user in the groups seatd and the console need, before anything else
   # can fail and leave them without a session.
@@ -270,6 +308,36 @@ else
   warn "pacman-conf does not report IgnorePkg: the hold is not in effect"
 fi
 
+# --- 4b. bring the rootfs up to date ----------------------------------------
+# The reference installer runs `pacman -Syu` at this exact point in the target
+# ($MNT), and this payload replaced that command with a list of packages - so
+# the update never happened here. The effect is visible on the seventh run:
+#
+#   warning: cannot resolve "libhyprgraphics.so=6-64", a dependency of "hyprland"
+#   warning: cannot resolve "libhyprutils.so=9-64", a dependency of "hyprland"
+#   error: failed to prepare transaction
+#
+# hyprland was built against a hyprutils newer than the one in a rootfs extracted
+# months earlier. Installing hyprland alone cannot fix that: the *other* packages
+# are the ones that are too old. A full upgrade is the documented fix, it is what
+# upstream does, and it is safe here because the boot path is held (step 4).
+#
+# Doing it once, before the package set, also means the set installs against the
+# final versions rather than being upgraded straight afterwards.
+if (( RESUME_SKIP_UPDATE )); then
+  log "package database already updated by an earlier attempt; not repeating it"
+else
+  log "Updating the rootfs (pacman -Syu) - this is what makes hyprland installable"
+  if pacman -Syu --needed --noconfirm --noprogressbar >>/var/log/omarchy-install.log 2>&1; then
+    mkdir -p "$(dirname "$UPDATE_MARKER")" 2>/dev/null || true
+    : >"$UPDATE_MARKER" 2>/dev/null || true
+    log "rootfs updated"
+  else
+    warn "the full upgrade did not finish; continuing (the package set may still work)"
+    tail -n 6 /var/log/omarchy-install.log 2>/dev/null | sed 's/^/      /' >&2 || true
+  fi
+fi
+
 # --- 5. the package set ------------------------------------------------------
 # Computed exactly as Omarchy's own aarch64 installer does it:
 # omarchy-base + omarchy-aarch64, minus omarchy-x86_64-only.
@@ -302,13 +370,31 @@ if (( n > 0 )); then
   # cost the whole desktop.
   if ! pacman -S --needed --noconfirm --noprogressbar $(tr '\n' ' ' <"$todo"); then
     warn "the bulk transaction failed; retrying package by package"
-    bad=0
+    bad=0; first_bad=""
     while IFS= read -r p; do
       [[ -n "$p" ]] || continue
       pacman -Qq -- "$p" >/dev/null 2>&1 && continue
-      pacman -S --needed --noconfirm --noprogressbar "$p" >/dev/null 2>&1 || { warn "could not install $p"; bad=$(( bad + 1 )); }
+      if pacman -S --needed --noconfirm --noprogressbar "$p" >>/var/log/omarchy-install.log 2>&1; then
+        continue
+      fi
+      warn "could not install $p"
+      bad=$(( bad + 1 ))
+      # Everything after the first failure fails for the same reason, and
+      # printing four hundred lines of "could not install" buries it. Keep the
+      # first one's pacman output: that is the one that explains the rest.
+      if [[ -z "$first_bad" ]]; then
+        first_bad="$p"
+        warn "  pacman said (this is why the rest of the list will fail too):"
+        tail -n 6 /var/log/omarchy-install.log 2>/dev/null | sed 's/^/      /' >&2 || true
+        warn "  the usual cause is a dependency pinned to a newer library than this"
+        warn "  rootfs has; a full upgrade (pacman -Syu) is what fixes it, and step 4b"
+        warn "  does that on the next run."
+      fi
     done <"$todo"
-    (( bad == 0 )) || warn "$bad package(s) could not be installed"
+    if (( bad > 0 )); then
+      warn "$bad package(s) could not be installed (first: $first_bad)"
+      warn "  full detail is in /var/log/omarchy-install.log"
+    fi
   fi
 fi
 
