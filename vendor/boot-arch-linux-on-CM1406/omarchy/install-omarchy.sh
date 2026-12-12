@@ -27,6 +27,32 @@ log()  { printf '   %s\n' "$*"; }
 warn() { printf '   [!] %s\n' "$*" >&2; }
 die()  { printf '   [-] %s\n' "$*" >&2; exit 1; }
 
+# Put a key in pacman's [options] section.
+#
+# Appending to the end of pacman.conf puts it in the LAST repository section
+# instead, and pacman only accepts repository-specific keys there:
+#   warning: config file /etc/pacman.conf, line 34: directive 'IgnorePkg' in
+#            section 'alarm' not recognized.
+# That warning was on the fourth real run, and it meant the boot-path hold was
+# silently NOT in effect: a later `pacman -Syu` could have replaced the
+# ChromeOS kernel. This inserts into [options] properly, and is idempotent.
+conf_set_option() {
+  local key="$1" value="$2" f="${3:-/etc/pacman.conf}"
+  [[ -f "$f" ]] || return 1
+  # An existing line for this key is replaced wherever it is.
+  if grep -q "^[[:space:]]*$key[[:space:]]*=" "$f"; then
+    sed -i "s|^[[:space:]]*$key[[:space:]]*=.*|$key = $value|" "$f"
+    return 0
+  fi
+  # Otherwise it goes right after the [options] header, which is where pacman
+  # reads it. If there is no [options] section the file is not a pacman.conf.
+  awk -v k="$key" -v v="$value" '
+    /^\[options\]/ && !done { print; print k " = " v; done = 1; next }
+    { print }
+    END { exit (done ? 0 : 1) }
+  ' "$f" >"$f.cmed" && mv "$f.cmed" "$f" && chmod 644 "$f"
+}
+
 OMARCHY_VERSION="$(tr -d '[:space:]' <"$HERE/OMARCHY_VERSION")"
 [[ -n "$OMARCHY_VERSION" ]] || die "$HERE/OMARCHY_VERSION is empty"
 CHANNEL="$(tr -d '[:space:]' <"$HERE/OMARCHY_CHANNEL" 2>/dev/null)"
@@ -234,8 +260,15 @@ fi
 # Omarchy's own pacman.conf over this file and drops IgnorePkg, so the hold is
 # re-applied at the end (see 20-session.sh) as well.
 HOLD="linux-aarch64 linux-aarch64-headers linux-firmware mkinitcpio busybox"
-printf '\n# omarchy-cmed: the ChromeOS kernel is the boot path\nIgnorePkg = %s\n' "$HOLD" >>/etc/pacman.conf
+conf_set_option IgnorePkg "$HOLD" /etc/pacman.conf \
+  || warn "could not write IgnorePkg into /etc/pacman.conf: the boot path is NOT protected"
 log "boot path held: $HOLD"
+# pacman's own answer, not the file's appearance.
+if pacman-conf IgnorePkg >/dev/null 2>&1; then
+  log "pacman-conf sees IgnorePkg = $(pacman-conf IgnorePkg)"
+else
+  warn "pacman-conf does not report IgnorePkg: the hold is not in effect"
+fi
 
 # --- 5. the package set ------------------------------------------------------
 # Computed exactly as Omarchy's own aarch64 installer does it:
@@ -282,19 +315,72 @@ fi
 # --- 6. Omarchy itself -------------------------------------------------------
 # An ISO bakes these two in, so they are in neither list. omarchy-settings
 # first: omarchy depends on it.
+#
+# A failure here does NOT stop the install. On the fourth real run it read:
+#   warning: cannot resolve "libhyprgraphics.so=6-64", a dependency of "hyprland"
+#   warning: cannot resolve "hyprland", a dependency of "omarchy"
+#   error: failed to prepare transaction (could not satisfy dependencies)
+# so a missing dependency of Hyprland took the whole install with it, and the
+# stick was left with no console either. A machine with a broken Hyprland but
+# a working terminal is recoverable in five minutes; a black screen is not.
+omarchy_core_ok=1
 for p in omarchy-settings omarchy; do
   if pacman -Qq -- "$p" >/dev/null 2>&1; then log "$p already installed"; continue; fi
-  pacman -S --needed --noconfirm --noprogressbar "$p" \
-    || die "$p could not be installed from the Omarchy $CHANNEL repository. If this is a 404, the channel does not carry $OMARCHY_VERSION for aarch64: run scripts/sync-omarchy-lists.sh --check on the machine that builds the release."
-  log "$p installed"
+  if pacman -S --needed --noconfirm --noprogressbar "$p" >>/var/log/omarchy-install.log 2>&1; then
+    log "$p installed"
+    continue
+  fi
+  omarchy_core_ok=0
+  warn "$p could not be installed. pacman said:"
+  tail -n 8 /var/log/omarchy-install.log 2>/dev/null | sed 's/^/      /' >&2 || true
+  # Say which package is actually missing, instead of leaving "hyprland".
+  # hyprland needs libhyprgraphics.so=6-64; that comes from hyprgraphics in
+  # the Arch Linux ARM repositories. If it is absent there, no amount of
+  # retrying helps, and the useful action is to install it explicitly.
+  if ! pacman -Si hyprgraphics >/dev/null 2>&1; then
+    warn "hyprgraphics is not in the repositories this stick has. hyprland needs it, and omarchy needs hyprland."
+    warn "  Try, on the stick:  pacman -Sy hyprgraphics  and then run the installer again."
+  else
+    warn "hyprgraphics is available but was not selected. Try:  pacman -Sy hyprgraphics"
+  fi
 done
+
+if (( ! omarchy_core_ok )); then
+  warn "Omarchy itself is not fully installed: the session below will still be set up,"
+  warn "and the terminal console will be kept enabled so the machine boots to something usable."
+
+  # Second attempt at the console, with the rescue config, at the point where
+  # we know the desktop is not coming. The first attempt (step 2b) runs before
+  # the repositories are fully trusted; this one runs after pacman has
+  # successfully installed several hundred packages, so the network and the
+  # keyring are proven by then.
+  if ! pacman -Qq seatd cage foot >/dev/null 2>&1; then
+    log "Second attempt at the recovery console, now that the network is proven"
+    if pacman --config "$rescue_conf" -S --needed --noconfirm --noprogressbar \
+        seatd cage foot foot-terminfo wpa_supplicant iw pciutils sudo nano \
+        >>/var/log/omarchy-install.log 2>&1; then
+      log "recovery console installed on the second attempt"
+    else
+      warn "still could not install the console; the stick will boot to a black screen"
+      tail -n 8 /var/log/omarchy-install.log 2>/dev/null | sed 's/^/      /' >&2 || true
+    fi
+  fi
+fi
 
 # --- 7. prove it is Omarchy --------------------------------------------------
 # A repository carrying the right names but not Omarchy's files would pass
 # every check above and produce a black screen.
-[[ -x /usr/bin/omarchy ]] || die "/usr/bin/omarchy is missing after installing omarchy"
-[[ -f /usr/share/omarchy/bin/omarchy-provision-first-run ]] || die "/usr/share/omarchy is incomplete (omarchy-settings did not install its files)"
-[[ -d /usr/share/omarchy/config/hypr ]] || warn "/usr/share/omarchy/config/hypr is missing: Omarchy's defaults may not be in place"
+if (( ! omarchy_core_ok )); then
+  # Nothing to verify: the package is not installed. Dying here would defeat
+  # the whole point of continuing, which is to leave a usable console.
+  warn "skipping the Omarchy self-checks: the package is not installed"
+else
+  [[ -x /usr/bin/omarchy ]] || die "/usr/bin/omarchy is missing after installing omarchy"
+  [[ -f /usr/share/omarchy/bin/omarchy-provision-first-run ]] \
+    || die "/usr/share/omarchy is incomplete (omarchy-settings did not install its files)"
+  [[ -d /usr/share/omarchy/config/hypr ]] \
+    || warn "/usr/share/omarchy/config/hypr is missing: Omarchy's defaults may not be in place"
+fi
 
 # --- 8. Omarchy's own system setup ------------------------------------------
 # The same entry point Omarchy's ISO runs in the target chroot. The chroot
@@ -302,8 +388,10 @@ done
 # this board, not a container.
 log "Running Omarchy's system setup (first install)"
 export OMARCHY_FIRST_INSTALL=1 OMARCHY_PATH=/usr/share/omarchy
-/usr/bin/omarchy apply system --install-user "$USER_NAME" --first-install >>/var/log/omarchy-install.log 2>&1 \
-  || warn "omarchy apply system reported failures (see /var/log/omarchy-install.log); the session is configured next and does not depend on it"
+if (( omarchy_core_ok )); then
+  /usr/bin/omarchy apply system --install-user "$USER_NAME" --first-install >>/var/log/omarchy-install.log 2>&1 \
+    || warn "omarchy apply system reported failures (see /var/log/omarchy-install.log); the session is configured next and does not depend on it"
+fi
 
 # --- 9. the session ----------------------------------------------------------
 # Runs last: it needs the packages, a user, and a pacman.conf it can re-hold.

@@ -61,6 +61,51 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — IgnorePkg ignoré, et un échec d'Hyprland qui emportait tout
+
+Cinquième essai réel. **Les paquets s'installent enfin** (« omarchy-settings
+installed » sur la photo), donc la clé, les miroirs et le réseau sont réglés.
+Deux défauts restants, tous deux sérieux.
+
+### La protection du noyau ne s'appliquait pas
+
+```
+warning: config file /etc/pacman.conf, line 34: directive 'IgnorePkg' in section 'alarm' not recognized.
+```
+
+`IgnorePkg` était ajouté **à la fin** de `pacman.conf`, donc dans la section
+`[alarm]` — la dernière — où pacman ne l'accepte pas. Conséquence : la retenue
+du noyau ChromeOS **n'était pas active**, et un `pacman -Syu` ultérieur aurait
+pu le remplacer, ce qui casse le démarrage de la clé. La clé est maintenant
+écrite dans `[options]` (fonction `conf_set_option`, idempotente), et le script
+lit la réponse de pacman lui-même (`pacman-conf IgnorePkg`) au lieu de croire
+que le fichier suffit.
+
+### Un paquet manquant emportait toute l'installation
+
+```
+warning: cannot resolve "libhyprgraphics.so=6-64", a dependency of "hyprland"
+warning: cannot resolve "hyprland", a dependency of "omarchy"
+error: failed to prepare transaction (could not satisfy dependencies)
+```
+
+`hyprgraphics` n'est pas résolu par les dépôts de cette clé. `omarchy` en
+dépend par `hyprland`, donc les deux ont échoué — et un `die` arrêtait tout.
+Résultat : ni bureau, ni console de secours. Une machine avec un Hyprland cassé
+mais un terminal qui marche se répare en cinq minutes ; un écran noir, non.
+
+Désormais :
+
+- l'échec de `omarchy` n'arrête plus rien, il est expliqué à l'écran avec les
+  lignes de pacman et la piste à suivre ;
+- le secours est **retenté** une seconde fois à ce moment-là, quand le réseau
+  et le trousseau sont prouvés par plusieurs centaines de paquets déjà installés ;
+- si `omarchy` est absent, c'est **`omarchy-console@`** qui est activée et non
+  `omarchy-desktop@` : activer une unité dont l'`ExecStart` n'existe pas donne
+  exactement l'écran noir qu'on cherche à éviter.
+
+85 tests (contre 82).
+
 ## Non publié — le certificat TLS, et un secours qui dépendait du problème
 
 Quatrième essai réel. **La clé Omarchy est maintenant acceptée** (« Omarchy's key
