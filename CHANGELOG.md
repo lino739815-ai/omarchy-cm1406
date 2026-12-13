@@ -61,6 +61,52 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — la clé est montée comme un disque, pas comme une clé jetable
+
+Question posée : « pourquoi ça prend autant de temps alors qu'Arch, ça va
+vite ? ». La réponse n'était pas « c'est mal codé ». Elle est mesurable :
+
+```
+mount "$part2" "$MNT"      # options du noyau : relatime, data=ordered, barrier=1
+```
+
+Sous ces options, chaque transaction de métadonnées est ordonnée puis émise
+**derrière un flush de cache**, sur un périphérique dont la latence d'écriture
+est le goulot. L'extraction crée **~40 000 fichiers** (30 000 dans la racine, le
+reste via les paquets) : c'est le pénalité « beaucoup de petits fichiers », et
+c'est **la vraie différence entre écrire une ISO et écrire une distribution**.
+
+Une ISO est un fichier de 700 Mo écrit en séquentiel : rien à ordonner entre
+métadonnées et données, donc rapide même sur une clé lente. Arch sur une clé, ce
+sont 40 000 inodes, 40 000 entrées de répertoire, 40 000 mises à jour de blocs
+de bitmap — chacun soumis à la même règle.
+
+Pendant cette fenêtre la clé ne contient **rien qui vaille** : elle est écrite
+une fois, par cet installeur, puis seulement lue. La cohérence après coupure
+n'achète donc rien et coûte beaucoup. D'où :
+
+```
+mount -o noatime,nobarrier,data=writeback
+```
+
+avec repli sur les défauts si le noyau refuse, et un test qui vérifie les deux
+sites de montage et le repli.
+
+**Ce que je ne prétends pas** : le gain exact, en minutes ou en pourcentage. Il
+n'y a pas d'USB 2 ici, et `mkfs.ext4` n'y est même pas installé. Ce qui est
+certain, c'est que le chemin n'est plus soumis à une synchronisation par
+transaction.
+
+### Un correctif que j'ai écrit puis retiré
+
+J'avais ajouté `CacheDir` en croyant éviter l'écriture double des paquets
+(téléchargés *et* extraits sur la clé). Vérification faite : `CacheDir` vaut
+déjà `/var/cache/pacman/pkg` par défaut, et **il n'empêche pas l'extraction**.
+Zéro effet. Je l'ai retiré plutôt que de laisser du code qui ne fait rien tout en
+ayant l'air de servir.
+
+118 tests (contre 117).
+
 ## Non publié — un flush au lieu de deux
 
 En regardant où passe le temps, un défaut net dans l'étape d'extraction :
