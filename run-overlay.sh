@@ -114,6 +114,10 @@ fi
 [[ "$DEV" =~ ^/dev/[a-z]+$ ]] || cmed_die "$DEV is not a whole disk."
 
 cmed_require_tarkin
+# No --needs-crossystem: the overlay installs packages onto a stick that already
+# boots. It never writes firmware flags, so it must not refuse to run because a
+# ChromeOS firmware tool is absent. install/overlay/steps/05-kernel.sh reports
+# those flags when crossystem happens to exist.
 cmed_check_chromeos
 cmed_require_safe_usb "$DEV"
 cmed_is_boot_stick "$DEV" ||

@@ -101,3 +101,32 @@ cmed_is_boot_stick() {
   [[ -n "$p" ]] || return 1
   return 0
 }
+
+# How to say WHICH stick this is, in a way that survives a reboot.
+#
+# /dev/sda is a position in the kernel's enumeration order, not an identity: unplug
+# that stick, plug another one in, and /dev/sda is now a different disk. Anything
+# the user reads to decide - or anything the code remembers to recognise the
+# stick later - has to be a property of the thing, not of the slot.
+#
+# The size separates sticks of different capacity; the root PARTUUID identifies
+# one exactly. Nothing here is written; it is for display and for state checks.
+cmed_describe_stick() {
+  local dev="$1" rp size uuid
+  rp="$(cmed_root_part "$dev" 2>/dev/null || true)"
+  size="$(blockdev --getsize64 "$dev" 2>/dev/null || true)"
+  if [[ -n "$size" ]]; then
+    size="$(( size / 1000000000 )) GB"
+  else
+    size="size unknown"
+  fi
+  uuid=""
+  if [[ -n "$rp" ]]; then
+    uuid="$(blkid -s PARTUUID -o value "$rp" 2>/dev/null || true)"
+  fi
+  if [[ -n "$uuid" ]]; then
+    printf '%s, root PARTUUID %s' "$size" "$uuid"
+  else
+    printf '%s, no root PARTUUID yet (base stick not finished)' "$size"
+  fi
+}

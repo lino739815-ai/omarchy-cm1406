@@ -100,7 +100,7 @@ printf '[Service]\nEnvironment=SEATD_VTBOUND=0\n' >/etc/systemd/system/seatd.ser
 
 # --- the seat ---------------------------------------------------------------
 # seatd hands the seat to a client whose user is in the "seat" group (or root),
-# and nothing in Omarchy 4.6.0 grants it: Hyprland would start and die with
+# and nothing in Omarchy 4.6 grants it: Hyprland would start and die with
 # "could not open seat", which looks exactly like a broken GPU. This is the
 # same check the overlay's own step 06 makes, done here because this is the
 # only place that runs on the stick during the install.
@@ -135,9 +135,40 @@ fi
 
 # The other groups the session needs, without usermod against a bind-mounted
 # /etc (the same edit, in place).
+# Create a group that is missing, at a FIXED id, and never at an id that is
+# already taken.
+#
+# This used to be `printf '%s:x:986%s:\\n' "$g" "$RANDOM"`: a random suffix on a
+# fixed prefix. Two things wrong with that. RANDOM is not a source of unique
+# ids - two groups could land on the same number in one run, and the second one
+# would silently never be usable. And a GID is not a preference: files on the
+# stick are owned by these numbers (video, render, input, audio), so a GID that
+# differs from the one the packaged tools expect means a session that cannot
+# open the GPU or the sound card, with no error that mentions groups.
+#
+# These four are the standard Arch Linux ids for the same groups, which is what
+# the packages on this stick were built around. wheel keeps its own.
+cmed_ensure_group() {
+  local g="$1" want="$2" n
+  awk -F: -v n="$g" '$1 == n {found=1} END {exit !found}' /etc/group 2>/dev/null && return 0
+  # Pick the wanted id, or the first free one after it.
+  n="$want"
+  while awk -F: -v id="$n" '$3 == id {found=1} END {exit !found}' /etc/group 2>/dev/null; do
+    n=$((n + 1))
+  done
+  printf '%s:x:%s:\n' "$g" "$n" >>/etc/group
+  log "created the $g group with GID $n"
+}
 for g in video input render audio wheel; do
+  case "$g" in
+    video)  cmed_ensure_group "$g" 986 ;;
+    render) cmed_ensure_group "$g" 985 ;;
+    input)  cmed_ensure_group "$g" 984 ;;
+    audio)  cmed_ensure_group "$g" 983 ;;
+    wheel)  cmed_ensure_group "$g" 998 ;;
+  esac
   gid="$(awk -F: -v n="$g" '$1 == n {print $3}' /etc/group 2>/dev/null || true)"
-  [[ -n "$gid" ]] || { printf '%s:x:986%s:\n' "$g" "$RANDOM" >>/etc/group; continue; }
+  [[ -n "$gid" ]] || { warn "could not create the $g group"; continue; }
   awk -F: -v g="$gid" -v u="$U" 'BEGIN{FS=OFS=":"}
     $3 == g { if ($4 == "") $4 = u; else if ("," $4 "," !~ "," u ",") $4 = $4 "," u } {print}' \
     /etc/group >/etc/group.cmed && mv /etc/group.cmed /etc/group

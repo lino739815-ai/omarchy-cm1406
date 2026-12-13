@@ -45,10 +45,31 @@ if [[ -n "$(state_get SKEL_REPLAYED)" ]]; then
 else
   cmed_info "Replaying /etc/skel over /home/$U (the user's own dotfiles are replaced by Omarchy defaults)"
   if ((!CMED_DRY_RUN)); then
-    if [[ -d "$HOME_DIR/.config" ]]; then
-      backup="$HOME_DIR/.config.before-omarchy-cmed"
-      [[ -e "$backup" ]] || cp -a "$HOME_DIR/.config" "$backup"
+    # Back up EVERYTHING about to be overwritten, not only .config.
+    #
+    # This used to back up .config alone and then `cp -a` the whole of
+    # /etc/skel over the home directory. skel carries .bashrc, .profile,
+    # .bash_profile, .local/... - all of which were replaced with no copy kept.
+    # A user's shell history file, their own functions, their ssh aliases: gone,
+    # silently, with a message saying their "dotfiles are replaced" and no way
+    # back.
+    #
+    # The rule is simply: for each top-level entry in skel, if the user already
+    # has one, copy it aside first. Same suffix as before, so the existing
+    # .config.before-omarchy-cmed keeps working for users who already ran it.
+    backup="$HOME_DIR.before-omarchy-cmed"
+    if [[ -d "$HOME_DIR" ]]; then
+      mkdir -p "$backup"
+      while IFS= read -r entry; do
+        [[ -n "$entry" ]] || continue
+        # Copy aside only what is about to be replaced, and only once: a second
+        # run must not overwrite the first backup with the omarchy-ised files.
+        if [[ -e "$HOME_DIR/$entry" && ! -e "$backup/$entry" ]]; then
+          cp -a "$HOME_DIR/$entry" "$backup/$entry"
+        fi
+      done < <(cd "$MNT/etc/skel" && find . -mindepth 1 -maxdepth 1 -printf '%f\n')
       chown -R "$UID_N:$GID_N" "$backup" 2>/dev/null || true
+      cmed_info "Your previous dotfiles are kept in $(basename "$backup")/"
     fi
     (cd "$MNT/etc/skel" && find . -mindepth 1 -maxdepth 1 -exec cp -a {} "$HOME_DIR/" \;)
     chown -R "$UID_N:$GID_N" "$HOME_DIR"

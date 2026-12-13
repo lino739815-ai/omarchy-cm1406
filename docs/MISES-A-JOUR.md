@@ -84,7 +84,7 @@ sudo bash run-overlay.sh --from 02-pacman /dev/sda   # refait pacman, paquets, s
 Le script de maintenance côté dépôt est :
 
 ```sh
-git clone --depth 1 --branch v4.6.0 https://github.com/omacom/omarchy.git /tmp/omarchy
+git clone --depth 1 --branch v4.6.1 https://github.com/omacom/omarchy.git /tmp/omarchy
 bash scripts/sync-omarchy-lists.sh /tmp/omarchy      # refuse une autre étiquette
 # reporter les deux empreintes et CMED_OMARCHY_VERSION dans versions.env, commit
 ```

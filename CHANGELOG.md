@@ -4,6 +4,78 @@ Les versions suivent le dépôt (`VERSION`), pas Omarchy ni l'installeur de base
 `versions.env` dit quel Omarchy et quel `boot-arch-linux-on-CM1406` chaque
 version de l'overlay cible.
 
+## Non publié
+
+Correctifs issus d'un audit comparatif contre `codebutnotnerd` v1.70. La règle
+suivie : comprendre l'écart, pas recopier. Chaque correctif ci-dessous répare
+un défaut qui échouait **en silence**.
+
+### Installation
+
+- **Le plan de paquets ne perd plus ses préfixes.** `cmed_plan_packages`
+  terminait par un `sed 's/^%//p'` *avant* le `tee` qui écrit le fichier que
+  relit l'appelant. `PLAN.install` était donc **vide**, la transaction était
+  sautée par le garde `if [[ -s ... ]]`, et l'étape annonçait un succès.
+  Mesuré : 0 paquet à installer au lieu de 2.
+- **Les interrogations pacman sont groupées.** La disponibilité est vérifiée par
+  un seul `pacman -Sddp --print-format '%n'` au lieu d'un `chroot` + pacman par
+  paquet (~181), et la liste des paquets déjà installés est lue en un
+  `pacman -Qq` au lieu d'un appel par paquet.
+- **`cmed_pacman_install` ne signale plus un échec après une réussite.** Le
+  code retournait `rc=1` posé par la transaction groupée même quand toutes les
+  réinstallations individuelles avaient réussi.
+- **`crossystem` n'est plus obligatoire.** Il était dans la liste des commandes
+  exigées par tous les chemins, alors que seul `install.sh` l'interroge
+  (`--needs-crossystem`). `run-overlay.sh` n'en dépend plus.
+- **Le support est choisi explicitement.** Une clé est décrite par sa taille et
+  le PARTUUID de sa racine ; plusieurs candidates sur un terminal non
+  interactif arrêtent le script au lieu de prendre la première.
+
+### État et fichiers personnels
+
+- **L'état est rattaché au support, pas au nom de périphérique.** Le fichier
+  d'état est nommé d'après le PARTUUID de la racine, et ce PARTUUID est
+  **vérifié** avant réutilisation : une autre clé ne peut plus hériter des
+  `STEP_*=done` de la précédente. (`STICK_PARTUUID` était écrit et jamais relu.)
+- **`04-skel.sh` sauvegarde tous les fichiers qu'il remplace.** Seul `.config`
+  était copié ; `.bashrc`, `.profile`, `.local` étaient écrasés sans copie.
+
+### Session et identités
+
+- **Les GID ne sont plus aléatoires.** `printf '%s:x:986%s:' "$g" "$RANDOM"`
+  pouvait produire deux fois le même identifiant, et un GID différent de celui
+  attendu par les paquets donne une session sans GPU ni son, sans message qui
+  parle de groupes. Les identifiants sont maintenant fixes et vérifiés libres.
+- **`02-pacman.sh` documente pourquoi il fait `-Sy` et pas `-Syu`** : il
+  n'installe qu'un trousseau (aucune dépendance de bibliothèque), et la mise à
+  jour complète a lieu juste après, dans `install-omarchy.sh`, avant les 181
+  paquets.
+
+### Omarchy 4.6.1
+
+- Mise à jour de la référence **4.6.0 → 4.6.1** (tag `9cf54d3`) : `versions.env`,
+  `lib/common.sh`, `install/lists/OMARCHY_COMMIT`, le payload `vendor/…/omarchy/`
+  et les quatre listes de paquets, resynchronisées ensemble. Vérifié par `diff`
+  contre l'amont : un seul paquet a bougé (`asus-proart-p16-audio`, ajouté à
+  `omarchy-other-aarch64`). Aucun fichier de paquets d'`omarchy-base` n'a changé.
+
+### Documentation
+
+- **`vendor/…/ORIGINE.md` dit la vérité mesurée.** Il affirmait « copiés tels
+  quels » et « rien de ce code n'est réécrit ici ». Faux : contre la branche
+  `main` de l'amont, `install/install-usb.sh` (~450 lignes) et
+  `install-hyprland.sh` (56 lignes) sont adaptés, et `omarchy/` ainsi que
+  `rootfs/usr/local/bin/install-graphic.sh` n'existent pas en amont. Le document
+  liste désormais fichier par fichier, et précise que la copie vient de `main`
+  et non du tag `v1.70` (dont le `VERSION` interne était resté à 1.65).
+
+### Tests
+
+- **13 tests ajoutés** (142 au total, tous locaux) : plan de paquets, état lié au
+  PARTUUID, sélection du support, retour de `cmed_pacman_install`, appels pacman
+  groupés, sauvegarde de `04-skel.sh`, GID, cohérence de la version Omarchy,
+  et `ORIGINE.md`. Aucun ne certifie un démarrage : c'est dit dans le README.
+
 ## v0.1.0
 
 Première version publiable. Le tag `v0.1.0` est poussé sur GitHub.

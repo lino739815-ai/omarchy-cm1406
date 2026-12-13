@@ -47,7 +47,13 @@ installations réelles sur un CM1406 ont eu lieu pour en arriver là.
 | Bureau Hyprland démarré tout seul | **pas encore observé sur cette machine** |
 | GPU Mali (libmali de ChromeOS + shim EGL) | chaîne installée, **rendu non observé** |
 | Clonage sur l'eMMC (`cmed-install-emmc`) | fourni, **pas encore essayé** |
-| Mécanique (syntaxe, bibliothèques, disposition) | 129 tests, sans matériel |
+| Mécanique (syntaxe, bibliothèques, disposition) | **142 tests**, sans matériel |
+
+**Ce que ces 142 tests ne prouvent pas.** Ils lisent le dépôt et exécutent des
+fonctions bash sur des faux périphériques : ils attrapent une liste de paquets
+vide, un état rattaché au mauvais support, un GID en collision. Ils ne font pas
+démarrer un noyau. Rien ici ne remplace un démarrage sur la CM1406, et il n'y a
+**aucune intégration continue** sur ce dépôt : les chiffres sont locaux.
 
 ### Le blocage, et comment il est contourné
 

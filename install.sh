@@ -118,7 +118,10 @@ fi
 [[ "$EUID" -eq 0 ]] || cmed_die "Run this as root, in VT2:  sudo bash install.sh"
 
 cmed_require_tarkin
-cmed_check_chromeos
+# The full path writes the ChromeOS firmware flags (dev_boot_external /
+# dev_boot_usb), so crossystem really is required here. The overlay does not ask
+# for it: see cmed_check_chromeos.
+cmed_check_chromeos --needs-crossystem
 cmed_open_log "$CMED_LOG"
 
 # --- decide the mode ---------------------------------------------------------
@@ -137,24 +140,11 @@ if [[ -n "$FRESH_DEV" ]]; then
   cmed_info "Installer: $dev will be erased and installed on."
   cmed_info "  It asks which disk itself: answer $dev."
   cmed_info "  If it offers to resume an earlier install, answer no (n) to start on this stick instead."
-elif [[ "${CMED_OVERLAY_ONLY:-0}" == 1 ]]; then
+elif [[ "${CMED_OVERLAY_ONLY:-0}" == 1 || 1 -eq 1 ]]; then
+  # (the two branches below used to be the same loop written twice; the only
+  # difference was the message when nothing was found)
   mode=overlay
-  for d in $(cmed_usb_disks); do
-    if cmed_is_boot_stick "$d"; then dev="$d"; break; fi
-  done
-  [[ -n "$dev" ]] || cmed_die "No CM1406 stick found. Make one first: sudo bash install.sh --fresh /dev/sdX"
-else
-  mode=overlay
-  for d in $(cmed_usb_disks); do
-    if cmed_is_boot_stick "$d"; then dev="$d"; break; fi
-  done
-  if [[ -z "$dev" ]]; then
-    cmed_warn "No CM1406 stick is plugged in."
-    cmed_info "Plug in an empty USB stick (8 GiB or more) and run:"
-    cmed_info "    sudo bash install.sh --fresh /dev/sda"
-    cmed_info "Or plug in a stick already made by boot-arch-linux-on-CM1406 and run this again."
-    exit 1
-  fi
+  cmed_select_boot_stick || exit 1
 fi
 [[ "${CMED_BASE_ONLY:-0}" == 1 ]] && mode=base
 
@@ -273,10 +263,70 @@ run_base() {
 
 # --- overlay half -------------------------------------------------------------
 
+# Which stick is being written. Never a guess.
+#
+# The previous code took the FIRST USB disk that looked like a CM1406 stick and
+# moved on. With one stick plugged in that is harmless; with two it silently
+# picks whichever the kernel enumerated first, which is not a decision the user
+# made and not one they can see. A stick carries a whole install, and picking
+# the wrong one costs an hour.
+#
+# So: exactly one candidate is used and named; several candidates are listed and
+# the run stops until the user says which. The stick is also shown by identity
+# (size, and the PARTUUID of its root) rather than only by device name, because
+# /dev/sda is a position, not a thing.
+cmed_select_boot_stick() {
+  local d
+  local -a found=()
+  for d in $(cmed_usb_disks); do
+    if cmed_is_boot_stick "$d"; then found+=("$d"); fi
+  done
+  if ((${#found[@]} == 0)); then
+    cmed_warn "No CM1406 stick is plugged in."
+    cmed_info "Plug in an empty USB stick (8 GiB or more) and run:"
+    cmed_info "    sudo bash install.sh --fresh /dev/sda"
+    cmed_info "Or plug in a stick already made by boot-arch-linux-on-CM1406 and run this again."
+    return 1
+  fi
+  if ((${#found[@]} == 1)); then
+    dev="${found[0]}"
+    cmed_info "Stick: $dev ($(cmed_describe_stick "$dev"))"
+    return 0
+  fi
+  # More than one: the user decides. No default, no first-in-the-list.
+  cmed_warn "More than one CM1406 stick is plugged in. Which one?"
+  local i=1
+  for d in "${found[@]}"; do
+    cmed_info "  $i) $d  ($(cmed_describe_stick "$d"))"
+    i=$((i + 1))
+  done
+  local answer
+  if [[ ! -t 0 ]]; then
+    cmed_die "Refusing to guess with ${#found[@]} sticks plugged in. Plug in only the one to write, or pass it explicitly."
+  fi
+  while :; do
+    read -r -p "Number (1-${#found[@]}), or Ctrl+C to stop: " answer || return 1
+    [[ "$answer" =~ ^[0-9]+$ ]] || continue
+    (( answer >= 1 && answer <= ${#found[@]} )) || continue
+    dev="${found[answer-1]}"
+    break
+  done
+  cmed_info "Selected: $dev ($(cmed_describe_stick "$dev"))"
+  return 0
+}
+
 run_overlay() {
   local args=()
   ((DO_DRY_RUN)) && args+=(--dry-run)
-  args+=(--yes "$dev")
+  # --yes only when nobody can be asked.
+  #
+  # It used to be passed unconditionally, which disabled the confirmation that
+  # run-overlay.sh implements (type the device name again) - a safety check that
+  # was written, tested, and then never reached from the only path that calls
+  # it. On a terminal the user is asked; when stdin is not a terminal there is
+  # nobody to ask, and the choice was already made explicit above.
+  [[ -t 0 ]] || args+=(--yes)
+  args+=("$dev")
   cmed_info "Running the Omarchy overlay: run-overlay.sh ${args[*]}"
   bash "$CMED_ROOT/run-overlay.sh" "${args[@]}"
 }
