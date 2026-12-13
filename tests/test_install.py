@@ -858,30 +858,46 @@ class VendoredInstaller(unittest.TestCase):
         self.assertIn("log \"$p: retrying without a database refresh", branch)
         self.assertIn('log "$p: refreshing the package database and retrying"', branch)
 
-    def test_the_package_cache_is_shared_through_a_bind_mount(self):
-        """pacman uses a package file that is already in its cache instead of
-        downloading it again, so one bind mount means the SECOND installation
-        skips every package the first one fetched."""
+    def test_the_package_store_path_reaches_the_reference_installer(self):
+        """A variable that is set but never exported is a variable that does not
+        exist for install-usb.sh. go.sh execs it with `env CONFIRM_ERASE=...`,
+        which keeps the environment, so an EXPORTED variable crosses - and this
+        test pins that it is exported, not merely assigned."""
+        text = (REPO / "install.sh").read_text()
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        self.assertIn('export CMED_PKG_STORE=', code)
+        # The default must survive `--fresh`, which reformats the stick: it
+        # cannot live under the stick's own /var.
+        self.assertIn("/var/tmp/tarkin-install/packages", code)
+
+    def test_the_package_cache_outlives_the_stick(self):
+        """Where the cache must NOT live: on the stick. /var/cache/pacman/pkg is
+        on partition 2 and `--fresh` runs mkfs.ext4 on partition 2, so a cache
+        there is destroyed by the next install - the one case that matters
+        (rebuilding) is exactly the one it cannot help.
+
+        It goes on the ChromeOS side instead, next to the rootfs download that
+        already survives between runs."""
         text = (self.VENDOR / "install/install-usb.sh").read_text()
         code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
-        self.assertIn('mount --bind "$M/var/cache/pacman/pkg" "$M/var/cache/pacman/pkg"', code)
-        # It lives inside in_chroot's single-quoted bash -c block: an apostrophe
-        # in that comment region closes the quote early and breaks the script.
-        # The block is single-quoted for bash -c, so an apostrophe ANYWHERE
-        # inside it - including in a comment - closes the quote early and
-        # breaks the whole script. This must be checked on the RAW text: an
-        # earlier version of this test ran on comment-stripped code and was
-        # therefore blind to the only case that can actually happen.
+        # 1. The store is on the ChromeOS side.
+        self.assertIn("CMED_PKG_STORE", code)
+        self.assertIn('mount --bind "$CMED_PKG_STORE" "$M/var/cache/pacman/pkg"', code)
+        # 2. Never on the stick.
+        self.assertNotIn('mount --bind "$M/var/cache/pacman/pkg" "$M/var/cache/pacman/pkg"', code)
+        # 3. Guarded, and a failed mount is not fatal.
+        self.assertIn('if [[ -n "${CMED_PKG_STORE:-}" ]]', code)
+        self.assertIn("2>/dev/null || true", code)
+        # 4. Byte-for-byte the reason this changed: --fresh formats p2.
+        whole = text
+        self.assertIn("mkfs.ext4 -F -L ALARM", whole)
+        # 5. No apostrophe inside in_chroot's single-quoted bash -c block, in the
+        #    RAW text: a quote there closes it early and breaks the script.
         opener = text.index("bash -c '")
         closer = text.index("' _ \"$MNT\"", opener)
         body = text[opener + len("bash -c '"):closer]
-        self.assertNotIn("'", body,
-                         "an apostrophe inside in_chroot's bash -c block")
-        # And the mount really is inside that block, not somewhere else.
+        self.assertNotIn("'", body, "an apostrophe inside in_chroot's bash -c block")
         self.assertIn("mount --bind", body)
-        # Guarded by -d, and a failed mount must not stop the install.
-        self.assertIn('if [[ -d "$M/var/cache/pacman/pkg" ]]', code)
-        self.assertIn("2>/dev/null || true", code)
 
     def test_hyprland_does_not_poison_the_bulk_transaction(self):
         """hyprland is package 68 of the 181. pacman resolves a sync transaction

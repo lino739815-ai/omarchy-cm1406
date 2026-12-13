@@ -47,7 +47,7 @@ installations réelles sur un CM1406 ont eu lieu pour en arriver là.
 | Bureau Hyprland démarré tout seul | **pas encore observé sur cette machine** |
 | GPU Mali (libmali de ChromeOS + shim EGL) | chaîne installée, **rendu non observé** |
 | Clonage sur l'eMMC (`cmed-install-emmc`) | fourni, **pas encore essayé** |
-| Mécanique (syntaxe, bibliothèques, disposition) | 115 tests, sans matériel |
+| Mécanique (syntaxe, bibliothèques, disposition) | 116 tests, sans matériel |
 
 ### Le blocage, et comment il est contourné
 
@@ -134,6 +134,11 @@ VT2 de ChromeOS.
 | `pacman -Syu` (mise à jour complète de la racine) | 10–30 min | **évitée** à partir de la 2ᵉ installation (cache) |
 | Paquets d'Omarchy (181 + dépendances) | 10–40 min selon le Wi-Fi | **évitée** à partir de la 2ᵉ installation (cache) |
 
+Ce qui **reste** téléchargé, et qui ne peut pas être évité : ce que les dépôts
+publient après la fabrication de l'archive. Une clé installée aujourd'hui et
+reprise dans trois mois doit récupérer les mises à jour — c'est le prix d'un
+système à jour, pas un défaut de l'installeur.
+
 Deux choses évitent les téléchargements, et aucune ne demande de reconstruire
 quoi que ce soit :
 
@@ -141,10 +146,17 @@ quoi que ce soit :
   `ArchLinuxARM-aarch64-latest.tar.gz` dans `/var/tmp`, puis dans les dossiers
   Téléchargements. Déposez-le **à côté de l'archive** (`omarchy-cm1406-v<version>/`)
   et il est utilisé tel quel : 800 Mo qui ne passent pas par le réseau.
-- **Les paquets.** Le cache pacman de la clé est monté dans le chroot, et pacman
-  réutilise un paquet déjà présent au lieu de le retélécharger. **La deuxième
-  installation sur la même clé ne télécharge donc pas les 181 paquets Omarchy** —
-  les quelques gigaoctets qui pèsent le plus lourd.
+- **Les paquets.** Ils sont gardés sur le côté **ChromeOS**
+  (`/var/tmp/tarkin-install/packages`), pas sur la clé — et c'est délibéré :
+  `--fresh` reformate la partition de la clé, donc un cache posé là serait
+  détruit à chaque installation, c'est-à-dire exactement quand on en a besoin.
+  Ce dossier-là survit entre les essais, et pacman réutilise un paquet déjà
+  présent au lieu de le retélécharger. **La deuxième clé ne télécharge donc
+  aucun des 181 paquets Omarchy** — les quelques gigaoctets qui pèsent le plus
+  lourd.
+
+  Limite : un **redémarrage de ChromeOS** vide `/var/tmp`. Le cache survit aux
+  installations, pas à un reboot de la machine.
 
 **L'extraction est le gros du temps, et c'est de l'écriture USB pure : il n'y a
 pas de raccourci.** Une clé USB 3.0 divise ce temps par cinq environ. Une ligne
@@ -305,7 +317,7 @@ vendor/boot-arch-linux-on-CM1406/  l'installeur de base v1.70 et son payload Oma
 versions.env                   épinglages et empreintes de la version
 scripts/build-overlay.sh       l'archive de release (utilisée par les tests et la CI)
 scripts/sync-omarchy-lists.sh  mainteneur : rafraîchit listes + gabarits
-tests/                         115 tests : syntaxe bash, bibliothèques, disposition,
+tests/                         116 tests : syntaxe bash, bibliothèques, disposition,
                                cohérence, et un test par échec réellement observé
 docs/                          installation, récupération, guide, mises à jour, architecture,
                                disque interne, release

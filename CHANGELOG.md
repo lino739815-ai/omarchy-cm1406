@@ -61,6 +61,49 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — le cache ne mourait à chaque fois
+
+Vérification de ce qui est **réellement** intégrables, et de ce qui ne l'est pas.
+Mon environnement ne joint que GitHub : `archlinuxarm.org`, `mirror.archlinuxarm.org`,
+`pkgs.omarchy.org` et `git.kernel.org` répondent tous `000`. Il n'y a donc aucun
+moyen d'obtenir les 800 Mo de racine ni les 181 paquets, et **les embarquer dans
+le dépôt (3,6 Mo) n'est pas une question de choix** — c'est impossible d'ici.
+
+### Le défaut trouvé en vérifiant, et il était de moi
+
+Au tour précédent j'avais monté le cache pacman depuis
+`$M/var/cache/pacman/pkg` — **sur la clé**. Or `--fresh` appelle `mkfs.ext4` sur
+cette même partition : le cache était détruit à chaque reconstruction,
+c'est-à-dire exactement dans le seul cas où il sert. Un cache qui ne survit pas
+à la reconstruction ne sert qu'à réparer la clé qu'on vient de faire.
+
+Il vit maintenant sur le **côté ChromeOS** :
+`/var/tmp/tarkin-install/packages`, à côté de la racine qui survit déjà entre les
+essais. Une variable exportée (`CMED_PKG_STORE`) la fait traverser `go.sh`, qui
+lance `install-usb.sh` avec `env CONFIRM_ERASE=…` — l'environnement est conservé,
+vérifié.
+
+Limite écrite dans le README : un **redémarrage de ChromeOS** vide `/var/tmp`.
+Le cache survit aux installations, pas à un reboot.
+
+### Ce qui est déjà intégré, et ne se télécharge pas
+
+- **Firmwares MT7925** : copiés depuis le `/lib/firmware` de ChromeOS. Le
+  téléchargement depuis `git.kernel.org` n'est qu'un repli si un binaire manque.
+- **Modules du noyau** : copiés depuis ChromeOS.
+- **Racine ALARM** : utilisée telle quelle si le tarball est à côté de l'archive.
+- **Clé Omarchy** : tirée du paquet `omarchy-keyring` quand les serveurs de
+  clés sont injoignables.
+
+### Ce qui restera toujours téléchargé
+
+Les mises à jour publiées après la fabrication de l'archive. Une clé faite
+aujourd'hui et reprise dans trois mois doit les récupérer — c'est le prix d'un
+système à jour, et le présenter autrement serait mentir sur ce que fait
+`pacman -Syu`.
+
+116 tests (contre 115).
+
 ## Non publié — les téléchargements évités, pas embarqués
 
 Demande : « le script télécharge plein de trucs, intègre-les dans les fichiers

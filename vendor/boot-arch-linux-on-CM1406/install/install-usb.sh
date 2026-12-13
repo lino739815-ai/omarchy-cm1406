@@ -18,6 +18,10 @@ WORK="/var/tmp"
 STATE_DIR="${TARKIN_STATE_DIR:-/var/tmp/tarkin-install}"
 STATE="$STATE_DIR/state"
 DL_DIR="$STATE_DIR/download"
+# Packages already downloaded, kept on the ChromeOS side so that `--fresh` (which
+# reformats the stick) does not throw them away. STATE_DIR survives between runs;
+# see the bind mount in in_chroot.
+CMED_PKG_STORE="${CMED_PKG_STORE:-$STATE_DIR/packages}"
 LOG="$WORK/tarkin-install.log"
 KERNEL_TMP_DIR=""
 RESUME=0
@@ -80,24 +84,34 @@ in_chroot() {
     done
     mount --rbind /sys "$M/sys";  mount -o remount,bind,ro "$M/sys" 2>/dev/null || true
     mount --rbind /dev "$M/dev"
-    # A package cache shared between sticks. The /var/cache/pacman/pkg of the
-    # is where pacman already puts its downloads, and pacman uses a file that is
-    # already there instead of fetching it again - so one bind mount makes the
-    # SECOND installation avoid downloading every package the first one already
-    # fetched. That is the bulk of the traffic: 181 Omarchy packages plus their
-    # dependencies, a few gigabytes, on the same link as the rootfs.
+    # A package cache that outlives the stick.
     #
-    # The cache is on the stick itself, not on /var/tmp: the ChromeOS /var/tmp is
-    # small and would not hold it, while the stick is 32 GiB and is about to
-    # receive the whole system anyway. It survives on the stick, so a repair run
-    # months later also skips the downloads.
+    # Where it must NOT live: on the stick itself. /var/cache/pacman/pkg is on
+    # partition 2, and `--fresh` runs mkfs.ext4 on partition 2 - so a cache on
+    # the stick is wiped by the very next install. It would only ever help a
+    # repair run on the same stick, which is the case that happens least.
     #
-    # Boundaries matter more than the feature here: the mount is only made when
-    # the directory already exists, so nothing is ever created on a filesystem
-    # this code has not chosen to write to, and a failure is not fatal - falling
-    # back to downloading is always correct.
-    if [[ -d "$M/var/cache/pacman/pkg" ]]; then
-      mount --bind "$M/var/cache/pacman/pkg" "$M/var/cache/pacman/pkg" 2>/dev/null || true
+    # What survives is the ChromeOS side: STATE_DIR (/var/tmp/tarkin-install) is
+    # already where the rootfs download is kept between runs. The package cache
+    # goes next to it, so the SECOND, THIRD and TENTH stick all skip every
+    # package the first one downloaded - 181 Omarchy packages plus their
+    # dependencies, the bulk of the traffic.
+    #
+    # pacman reuses a package file already in its cache instead of fetching it,
+    # so an empty /var/cache/pacman/pkg bound onto the store is the whole
+    # mechanism: on the first run it fills up, on every later run it is a hit
+    # from the first byte.
+    #
+    # Boundaries: the store is created here, on the ChromeOS side, under a path
+    # this installer already owns. Nothing is created on the target filesystem,
+    # and a failed mount is never fatal - falling back to downloading is always
+    # correct. This block sits inside a single-quoted bash -c: a quote character
+    # in here would close it early and break the whole script, comments too.
+    if [[ -n "${CMED_PKG_STORE:-}" ]]; then
+      mkdir -p "$CMED_PKG_STORE" 2>/dev/null || true
+      if [[ -d "$CMED_PKG_STORE" ]]; then
+        mount --bind "$CMED_PKG_STORE" "$M/var/cache/pacman/pkg" 2>/dev/null || true
+      fi
     fi
     mount -t tmpfs tmpfs "$M/tmp"
     exec chroot "$M" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin HOME=/root TERM=dumb LANG=C "$@"
