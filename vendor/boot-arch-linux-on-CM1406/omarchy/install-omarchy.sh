@@ -748,6 +748,15 @@ if (( omarchy_core_ok )); then
     log "the Mali GPU launcher is already installed"
     mali_ok=1
   elif [[ -f /home/alarm/install-hyprland.sh ]]; then
+    # It compiles the EGL shim and two probes, so it needs a compiler, readelf
+    # and the EGL/DRM headers. None of these is in Omarchy's package set, and
+    # installing them AFTER is too late: install-hyprland.sh checks first and
+    # exits with "gcc is missing" every time - which is the "install-graphic is
+    # not installed" loop the twelfth run ended on.
+    log "Installing the tools the Mali userspace needs (gcc, binutils, headers)"
+    pacman -S --needed --noconfirm --noprogressbar \
+      gcc binutils libglvnd libdrm mesa >>/var/log/omarchy-install.log 2>&1 || \
+      warn "could not install the build tools; the Mali userspace will be skipped"
     log "Installing the Mali GPU userspace (libmali from ChromeOS + EGL shim)"
     # FORCE_BOARD: the check refuses anything but google,tarkin, which is what
     # this is; on this kernel the board name is not always readable, and

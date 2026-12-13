@@ -856,9 +856,14 @@ else
   # filesystem that is slow on metadata and one slow on bytes are both visible.
   (
     while :; do
-      written="$(du -sm "$MNT" 2>/dev/null | awk '{print $1}')"
-      files="$(find "$MNT" 2>/dev/null | wc -l)"
-      printf '   ... %s MiB, %s entries written\n' "${written:-0}" "${files:-0}"
+      # df reads the superblock: O(1), no directory walk. The first version of
+      # this used `du -sm` and `find | wc -l`, which walk the whole tree every
+      # 15 seconds - on a USB 2 stick with a cold cache that is minutes of I/O
+      # per sample, competing with the extraction it is supposed to report on.
+      # A progress display must not be the reason the thing is slow.
+      used="$(df -m "$MNT" 2>/dev/null | awk 'NR==2 {print $3}')"
+      free="$(df -m "$MNT" 2>/dev/null | awk 'NR==2 {print $4}')"
+      printf '   ... %s MiB written, %s MiB left on the stick\n' "${used:-?}" "${free:-?}"
       sleep 15
     done
   ) &

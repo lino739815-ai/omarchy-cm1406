@@ -73,7 +73,24 @@ if ! bash "$PAYLOAD/install-omarchy.sh"; then
   warn "the installer reported a problem; checking what is actually on the machine"
 fi
 
-echo
+# The Mali userspace, separately and explicitly.
+#
+# This is what makes the difference between a desktop that draws and one that
+# does not on this board, and it is the step that fails quietly: the payload
+# skips it when gcc or the EGL headers are missing. Running it here, after the
+# package step has installed those tools, is the second chance - and it is the
+# one the user can trigger without rebuilding anything.
+if [[ -x /home/alarm/install-hyprland.sh ]] && [[ ! -x /usr/local/bin/hyprland-mali ]]; then
+  say "Installing the Mali GPU userspace (this is what makes Hyprland draw)."
+  if FORCE_BOARD=1 bash /home/alarm/install-hyprland.sh --gpu-only --skip-gpu-test; then
+    ok "Mali GPU userspace installed."
+  else
+    warn "the Mali GPU userspace could not be installed; Hyprland would fall back"
+    warn "  to software rendering (slow, but it draws). The reason is above."
+  fi
+  echo
+fi
+
 if command -v Hyprland >/dev/null 2>&1 || [[ -x /usr/bin/Hyprland ]]; then
   ok "Hyprland is installed."
   if [[ -L "/etc/systemd/system/multi-user.target.wants/omarchy-desktop@$(id -un).service" ]]; then
