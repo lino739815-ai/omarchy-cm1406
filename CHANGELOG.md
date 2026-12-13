@@ -61,6 +61,30 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — la durée : un seul lot, pas cent quatre-vingts
+
+`hyprland` est le paquet n° 68 sur 181 de `omarchy-base.packages`, et l'étape 5
+l'installait avec les autres. pacman résout une transaction de sync **en bloc** :
+un seul membre dont la dépendance ne peut pas être satisfaite fait échouer la
+préparation de **toute** la transaction.
+
+C'est ce qui s'est passé. Le lot de 181 échouait à cause de `hyprland`, puis le
+repli installait les 180 autres **un par un** : 180 téléchargements, 180
+transactions, et un mur d'avertissements. Toute la durée de l'étape paquets était
+là, et c'est indépendant du rapporteur corrigé au tour précédent.
+
+`hyprland` quitte donc la liste du lot (`sed -i '/^hyprland$/d'`, correspondance
+exacte : `hyprland-guiutils`, `hyprland-preview-share-picker`, `hyprpicker` et
+`hyprsunset` restent). Les 180 autres s'installent en **une** transaction, et
+`hyprland` est installé par l'étape 6, avec la vérification de soname et le
+dépôt ALARM nommé.
+
+Le projet de référence installe `hyprland` dans son lot uniquement parce que,
+chez lui, il est résoluble — il n'a pas de section `[omarchy]`. Même résultat
+ici, une transaction au lieu de cent quatre-vingts.
+
+112 tests (contre 111).
+
 ## Non publié — Hyprland vient d'Arch Linux ARM
 
 Les quatre derniers essais se sont battus contre la même erreur sans jamais
