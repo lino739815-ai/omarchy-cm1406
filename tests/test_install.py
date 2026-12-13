@@ -882,12 +882,25 @@ class VendoredInstaller(unittest.TestCase):
         thing that actually destroys the install."""
         usb = (self.VENDOR / "install/install-usb.sh").read_text()
         start = usb.index("== Extracting the Arch Linux ARM rootfs")
-        block = usb[start:start + 2200]
+        block = usb[start:start + 3000]
 
         # Something must be printed while it runs, and periodically.
         self.assertIn("while :; do", block, "no reporter during the extraction")
-        self.assertIn("entries written", block)
+        self.assertIn("MiB written", block)
         self.assertIn("sleep 15", block)
+
+        # And it must cost nothing. The first version used `du -sm` and
+        # `find | wc -l`, which walk the entire 30 000-file tree every 15 s:
+        # on a USB 2 stick with a cold cache that is minutes of I/O per
+        # sample, competing with the extraction it is reporting on. A progress
+        # display must never be the reason the install is slow.
+        # Check the executable lines only: the comment above explains what was
+        # wrong and naturally mentions the old commands.
+        code = "\n".join(l for l in block.splitlines()
+                         if not l.lstrip().startswith("#"))
+        self.assertNotIn("du -sm", code, "the reporter walks the tree: it slows the install")
+        self.assertNotIn('find "$MNT"', code, "the reporter walks the tree: it slows the install")
+        self.assertIn("df -m", block, "the reporter should read the superblock (O(1))")
 
         # The reporter must be stopped, whatever happens, or the install hangs
         # after the extraction with output still scrolling.
@@ -1066,6 +1079,39 @@ class VendoredInstaller(unittest.TestCase):
         self.assertLess(block.index("seatd sudo"), block.index("cage"))
         # The blanket "black screen" claim is gone: it must depend on what is there.
         self.assertIn("seatd and foot are installed", block)
+
+    def test_gcc_is_installed_before_the_gpu_script_that_needs_it(self):
+        """Twelfth run: "Hyprland is not installed" again, after 15 hours. The
+        GPU step was the reason, and it is circular in the worst way.
+
+        install-hyprland.sh compiles the EGL shim and two probes against
+        ChromeOS's libmali, so it checks for gcc, readelf and the EGL/DRM
+        headers before doing anything:
+
+            gcc is missing: sudo pacman -S gcc
+
+        None of those packages is in Omarchy's set, so on a stick that never had
+        them the GPU step died on line 165 every single time - and the loop is
+        that the Mali userspace is what makes Hyprland draw, while Hyprland is
+        what install-graphic.sh reads to decide whether the desktop exists."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        hypr = (self.VENDOR / "install-hyprland.sh").read_text()
+
+        # The requirement is real: the script really does check these.
+        for tool in ("readelf", "gcc", "EGL/egl.h", "libdrm/drm.h"):
+            self.assertIn(tool, hypr, f"install-hyprland.sh no longer checks {tool}")
+
+        # So the payload must install them, and before calling it.
+        idx_tools = script.index("gcc binutils libglvnd libdrm mesa")
+        idx_gpu = script.index("install-hyprland.sh --gpu-only")
+        self.assertLess(idx_tools, idx_gpu,
+                        "the build tools are installed after the script that needs them")
+
+        # And they must not be in Omarchy's set already, or this is dead code.
+        for pkg in ("gcc", "libglvnd", "libdrm"):
+            base = (REPO / "install/lists/omarchy-base.packages").read_text()
+            self.assertNotIn(f"\n{pkg}\n", base,
+                             f"{pkg} is in Omarchy's list after all")
 
     def test_the_gpu_userspace_is_installed_before_the_session(self):
         """The black screen's most likely remaining cause. Omarchy ships no

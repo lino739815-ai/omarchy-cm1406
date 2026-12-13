@@ -61,6 +61,47 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — la boucle du GPU, et un rapporteur qui ralentissait tout
+
+Douzième essai : **15 heures**, et « Hyprland is not installed » à nouveau.
+
+### La boucle
+
+`install-hyprland.sh` **compile** le shim EGL et deux sondes. Il vérifie donc ses
+outils avant tout :
+
+```
+gcc is missing: sudo pacman -S gcc
+```
+
+`gcc`, `binutils`, `libglvnd`, `libdrm` ne sont **dans aucune liste de paquets**
+d'Omarchy. Sur une clé qui ne les a jamais eus, l'étape GPU mourait à la
+ligne 165, à chaque fois. Et la boucle est là : le userspace Mali est ce qui fait
+dessiner Hyprland, et Hyprland est ce que `install-graphic.sh` lit pour décider
+si le bureau existe. L'un manquait parce que l'autre manquait.
+
+Ce n'était pas `/dev/mali0` : les notes du projet d'origine confirment que ce
+noyau l'expose (KBase `r54p1-12eac0`).
+
+- L'étape 6b installe désormais `gcc binutils libglvnd libdrm mesa` **avant**
+  d'appeler le script.
+- `install-graphic.sh` retente le userspace Mali **séparément et explicitement**,
+  après l'étape des paquets — c'est la seconde chance, et elle ne demande pas de
+  refaire la clé.
+
+### Le rapporteur était le problème, pas la solution
+
+Le compteur ajouté au tour précédent utilisait `du -sm` et `find | wc -l`
+**toutes les 15 secondes** sur un arbre de 30 000 fichiers. Sur une clé USB 2 à
+cache froid, c'est de l'ordre de plusieurs minutes d'E/S par échantillon, en
+concurrence avec l'extraction qu'il est censé mesurer. **Un affichage de
+progression ne doit pas être la raison pour laquelle tout est lent.**
+
+Remplacé par `df -m`, qui lit le superbloc : O(1), sans parcours d'arborescence.
+Un test interdit maintenant `du -sm` et `find "$MNT"` dans le code du rapporteur.
+
+108 tests (contre 107).
+
 ## Non publié — la ligne 525, et le script qui installe le bureau
 
 Onzième essai. La photo contient la ligne qui explique **tout** :
