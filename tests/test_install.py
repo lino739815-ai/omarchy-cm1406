@@ -907,6 +907,87 @@ class VendoredInstaller(unittest.TestCase):
         self.assertIn("if (( HYPRLAND_MISSING )); then", wrapper[:600],
                       "test_wrapper still fails the run when the compositor is absent")
 
+    def test_the_installer_reports_where_the_time_went(self):
+        """Eighteen rounds of "it is too slow" and the installer has never once
+        said WHICH step was slow. Every answer so far was inference, and
+        inference is how a wrong fix survives four runs.
+
+        The four costs have four different causes and only one of them is
+        actionable by this installer:
+
+          download = the network        (cannot be made faster, only avoided)
+          extract  = the stick and port (USB 2 is hours: physics)
+          packages = network + stick    (this one can still be fixed)
+          modules  = ChromeOS firmware copied to USB
+
+        Telling them apart is the whole point. It must also survive the failure
+        path: "it failed after 3 hours" and "it failed after four minutes" are
+        completely different problems, and a breakdown printed only on success
+        is missing exactly when it is most needed."""
+        text = (self.VENDOR / "install/install-usb.sh").read_text()
+
+        for fn in ("step_start() {", "step_end() {", "print_timing() {", "fmt_duration() {"):
+            self.assertIn(fn, text, "%s is gone: the install is silent about time again" % fn)
+
+        # Each of the four expensive steps is actually timed.
+        for step in ("download", "extract", "packages", "modules"):
+            self.assertIn("step_start %s" % step, text,
+                          "the %s step is not timed" % step)
+        # A measured step must actually be recorded, or step_start is decoration.
+        self.assertIn('STEP_TIMES+=("$STEP_NAME=$d")', text)
+
+        # Printed on the success path...
+        self.assertIn("\nprint_timing\n", text)
+        # ...and, crucially, on the failure path, before the error text.
+        cleanup = text[text.index("cleanup() {"):text.index("trap cleanup EXIT")]
+        self.assertIn("print_timing", cleanup,
+                      "a failed run does not say how long it ran")
+        self.assertLess(cleanup.index("print_timing"), cleanup.index("The install stopped"),
+                        "the timing is printed after the failure text, where it is buried")
+
+        # A duration must be readable, not a raw second count.
+        self.assertIn("fmt_duration", text)
+        self.assertIn("60", text[text.index("fmt_duration() {"):][:400])
+
+        # And the numbers must reach the log, so a photo is not required.
+        self.assertIn('tee -a "$LOG"', text[text.index("print_timing() {"):][:900])
+
+    def test_the_catch_up_and_the_package_set_are_timed_apart(self):
+        """install-usb.sh times the whole Omarchy step as one "packages" number,
+        which is true and useless: it adds two costs whose fixes have nothing in
+        common.
+
+          catchup = `pacman -Syu`. The published rootfs is an asset built on a
+                    FIXED DATE (2026-11-16), so every install starts weeks behind
+                    and pays for that update. That is the price of a static
+                    image.
+          install = the 181 Omarchy packages, now one transaction.
+
+        Reported together they answer nothing. Reported apart, they say which
+        one to go after."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+
+        self.assertIn("cmed_timed() {", script)
+        self.assertIn("cmed_since() {", script)
+
+        # The catch-up is bracketed, not just mentioned: a timer started but
+        # never paused or printed would make this number meaningless.
+        self.assertIn('cmed_timed', script[script.index("Updating the rootfs"):][:400],
+                      "the rootfs catch-up is not timed")
+        self.assertIn('rootfs updated ($(cmed_since))', script,
+                      "the catch-up duration is never printed")
+        self.assertIn('the package set took $(cmed_since)', script,
+                      "the package-set duration is never printed")
+
+        # And the two must be separate measurements, not one timer reused
+        # without resetting - that would report the second duration as the sum.
+        timed = script.count("cmed_timed")
+        self.assertGreaterEqual(timed, 2, "the timer is never restarted between the two")
+
+        # Why it matters must be stated where someone reading the output will
+        # find it, otherwise the split looks like noise.
+        self.assertIn("fixed date", script)
+
     def test_the_installer_says_which_usb_port_is_in_use(self):
         """The single largest factor in the duration, and the installer used to
         say nothing about it: 4.5 GiB over USB 2 is measured in hours, over
@@ -916,7 +997,7 @@ class VendoredInstaller(unittest.TestCase):
         self.assertIn("/sys/block/", text)
         self.assertIn("HOURS", text)
         # It must be called before the extraction starts, not after.
-        self.assertLess(text.index("usb_port_note\n  echo \"== Extracting"),
+        self.assertLess(text.index("usb_port_note\n  step_start extract"),
                         text.index("bsdtar -xpf"))
         # And it must say nothing rather than lie when the speed is unreadable.
         block = text[text.index("usb_port_note() {"):text.index("mount_target() {")]
@@ -1299,10 +1380,38 @@ class VendoredInstaller(unittest.TestCase):
                       "packages are not tested before being installed")
         self.assertIn("want+=(", script)
         self.assertIn("skipped+=(", script)
-        # The bulk install must use the filtered list, and the per-package
-        # fallback must too, or an unsatisfiable package fails again.
+        # The bulk install must use the filtered list, and so must the fallback,
+        # or an unsatisfiable package fails again.
         self.assertIn('pacman -S --needed --noconfirm --noprogressbar "${want[@]}"', script)
-        self.assertIn('for p in "${want[@]}"; do', script)
+        self.assertIn('try_batch "${want[@]}"', script,
+                      "the fallback does not receive the filtered list")
+
+        # And the fallback must no longer be one transaction per package.
+        #
+        # On a 181-package set that shape costs up to 362 process launches, each
+        # opening a package database that lives on the USB stick. This asserts
+        # the property (the fallback recurses into halves) rather than the exact
+        # spelling, so the bisect stays free to change shape:
+        self.assertNotIn('for p in "${want[@]}"; do', script,
+                         "the per-package fallback is back: 181 transactions on USB")
+        self.assertIn("try_batch() {", script)
+        # Halving, and a base case that drops the offending package instead of
+        # retrying it: without the base case a package that always fails loops
+        # forever, and without the halving there was no point changing anything.
+        batch = script[script.index("try_batch() {"):script.index("try_batch \"${want[@]}\"")]
+        self.assertIn('$# / 2', batch, "the fallback does not bisect")
+        self.assertIn('bad+=("$1")', batch, "a failing package is not recorded")
+        self.assertIn('return 1', batch, "the base case does not stop recursing")
+        # The base case is a CONDITION, not decoration: it must be a real test on
+        # the argument count. `if false; then` would leave it in the text while
+        # making a package that always fails recurse forever - so the condition
+        # itself is what gets asserted, not just the body.
+        self.assertRegex(batch, r"if \(\( \$# == 1 \)\); then",
+                         "the base case is gone: a forever-failing package would loop")
+        # Recursion must be bounded by the argument shrinking, so both halves
+        # must be strictly smaller than the whole.
+        self.assertIn('"${@:1:mid}"', batch)
+        self.assertIn('"${@:$(( mid + 1 ))}"', batch)
 
         # Upstream's own function, for the same reason.
         hypr = (self.VENDOR / "install-hyprland.sh").read_text()

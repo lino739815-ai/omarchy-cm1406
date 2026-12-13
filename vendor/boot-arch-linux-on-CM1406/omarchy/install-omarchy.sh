@@ -39,6 +39,25 @@ esac
 [[ -e "$UPDATE_MARKER" ]] && RESUME_SKIP_UPDATE=1
 log()  { printf '   %s\n' "$*"; }
 warn() { printf '   [!] %s\n' "$*" >&2; }
+
+# Where the time goes INSIDE this script.
+#
+# install-usb.sh times this whole step as "packages", which is true and useless:
+# it lumps together two costs with completely different fixes.
+#
+#   catchup  - `pacman -Syu`: catching the rootfs up. The published rootfs is an
+#              asset built on a fixed date (2026-11-16), so every install starts
+#              some weeks behind and pays for that update forever. This is the
+#              cost of shipping a static image, and the only real fix is a newer
+#              image or a pre-warmed package store.
+#   install  - the 181 Omarchy packages. This one is now one transaction, or a
+#              bisect if that fails.
+#
+# Without this split, "packages took 40 minutes" cannot be acted on: it does not
+# say whether to chase the image date or the package list.
+CMED_T0=""
+cmed_timed() { CMED_T0="$(date +%s)"; }
+cmed_since() { local n; n=$(( $(date +%s) - ${CMED_T0:-0} )); printf '%dm%02ds' $(( n / 60 )) $(( n % 60 )); }
 die()  { printf '   [-] %s\n' "$*" >&2; exit 1; }
 
 # Put a key in pacman's [options] section.
@@ -391,6 +410,9 @@ if (( RESUME_SKIP_UPDATE )); then
   log "package database already updated by an earlier attempt; not repeating it"
 else
   log "Updating the rootfs (pacman -Syu) - this is what makes hyprland installable"
+  log "  (the rootfs image is built on a fixed date, so this step is the price of"
+  log "   every install; it is timed separately from the package set below)"
+  cmed_timed
   # `-Syy` is not used here: a plain `-Syu` reuses the indexes already on disk
   # unless they are old, which is exactly what the marker is for.
 
@@ -403,7 +425,7 @@ else
       >>/var/log/omarchy-install.log 2>&1; then
     mkdir -p "$(dirname "$UPDATE_MARKER")" 2>/dev/null || true
     : >"$UPDATE_MARKER" 2>/dev/null || true
-    log "rootfs updated"
+    log "rootfs updated ($(cmed_since))"
     mark_mirrors_fresh
   else
     warn "the full upgrade did not finish; continuing (the package set may still work)"
@@ -579,34 +601,67 @@ if (( n > 0 )); then
     warn "  anything this installer can change. The rest of the desktop installs."
   fi
 
+  cmed_timed
   if (( ${#want[@]} )) && ! pacman -S --needed --noconfirm --noprogressbar "${want[@]}"; then
-    warn "the bulk transaction failed; retrying package by package"
-    bad=0; first_bad=""
-    for p in "${want[@]}"; do
-      [[ -n "$p" ]] || continue
-      pacman -Qq -- "$p" >/dev/null 2>&1 && continue
-      if pacman -S --needed --noconfirm --noprogressbar "$p" >>/var/log/omarchy-install.log 2>&1; then
-        continue
+    # Bisecting a failed transaction, not playing back a list.
+    #
+    # The old shape was one `pacman -S` per package, each preceded by its own
+    # `pacman -Qq`. On a 181-package set whose transaction had already failed,
+    # that is up to 362 process launches, and EVERY ONE opens the package
+    # database - which on this machine lives on the USB stick. Each open is a
+    # handful of small random reads on the slowest device in the system, and the
+    # loop is strictly sequential: no read is ever overlapped with the next. It
+    # is the most expensive shape this script can take, and it is taken exactly
+    # when the user is already having a bad run.
+    #
+    # It was also doing pointless work: the retry exists to find the FEW
+    # packages that are broken, and it re-tested all 181 to find them. A bisect
+    # finds the same answer in about log2(181) ≈ 8 transactions, and installs
+    # everything that works along the way.
+    #
+    # Recursive rather than a loop with a stack, because the two things a bisect
+    # gets wrong are termination and misattribution, and both are visible at a
+    # glance in this shape:
+    #  - a batch that installs returns immediately;
+    #  - a single package that fails is recorded and DROPPED, never retried, so
+    #    a package that always fails cannot loop;
+    #  - every recursive call gets a strictly smaller argument (half of it, or
+    #    one element), so it terminates by construction.
+    bad=(); first_bad=""
+    try_batch() {
+      local ok=0
+      pacman -S --needed --noconfirm --noprogressbar "$@" >>/var/log/omarchy-install.log 2>&1 && ok=1
+      if (( ok )); then return 0; fi
+      if (( $# == 1 )); then
+        bad+=("$1")
+        if [[ -z "$first_bad" ]]; then
+          first_bad="$1"
+          warn "could not install $1"
+          # Only the first failure's pacman output explains the rest.
+          warn "  pacman said:"
+          tail -n 6 /var/log/omarchy-install.log 2>/dev/null | sed 's/^/      /' >&2 || true
+          warn "  the usual cause is a dependency pinned to a newer library than this"
+          warn "  rootfs has; a full upgrade (pacman -Syu) is what fixes it, and step 4b"
+          warn "  does that on the next run."
+        else
+          warn "could not install $1"
+        fi
+        return 1
       fi
-      warn "could not install $p"
-      bad=$(( bad + 1 ))
-      # Everything after the first failure fails for the same reason, and
-      # printing four hundred lines of "could not install" buries it. Keep the
-      # first one's pacman output: that is the one that explains the rest.
-      if [[ -z "$first_bad" ]]; then
-        first_bad="$p"
-        warn "  pacman said (this is why the rest of the list will fail too):"
-        tail -n 6 /var/log/omarchy-install.log 2>/dev/null | sed 's/^/      /' >&2 || true
-        warn "  the usual cause is a dependency pinned to a newer library than this"
-        warn "  rootfs has; a full upgrade (pacman -Syu) is what fixes it, and step 4b"
-        warn "  does that on the next run."
-      fi
-    done
-    if (( bad > 0 )); then
-      warn "$bad package(s) could not be installed (first: $first_bad)"
+      # Neither half is known good, so both are bisected. A failure reported
+      # here is expected and already accounted for, hence the explicit return 0.
+      local mid=$(( $# / 2 ))
+      try_batch "${@:1:mid}" || true
+      try_batch "${@:$(( mid + 1 ))}" || true
+      return 0
+    }
+    try_batch "${want[@]}"
+    if (( ${#bad[@]} )); then
+      warn "${#bad[@]} package(s) could not be installed (first: ${first_bad})"
       warn "  full detail is in /var/log/omarchy-install.log"
     fi
   fi
+  log "the package set took $(cmed_since)"
 fi
 
 # --- 6. Omarchy itself -------------------------------------------------------

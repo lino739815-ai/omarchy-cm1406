@@ -47,7 +47,7 @@ installations réelles sur un CM1406 ont eu lieu pour en arriver là.
 | Bureau Hyprland démarré tout seul | **pas encore observé sur cette machine** |
 | GPU Mali (libmali de ChromeOS + shim EGL) | chaîne installée, **rendu non observé** |
 | Clonage sur l'eMMC (`cmed-install-emmc`) | fourni, **pas encore essayé** |
-| Mécanique (syntaxe, bibliothèques, disposition) | 122 tests, sans matériel |
+| Mécanique (syntaxe, bibliothèques, disposition) | 124 tests, sans matériel |
 
 ### Le blocage, et comment il est contourné
 
@@ -137,7 +137,8 @@ VT2 de ChromeOS.
 Quatre choses ont été retirées du chemin critique et ne coûtent plus rien : le
 compteur qui parcourait les 30 000 fichiers toutes les 15 secondes (480 parcours
 complets sur une extraction de 2 h), la transaction de 181 paquets qui échouait
-puis se rejouait paquet par paquet, et le double `sync` qui purgait deux fois
+puis se rejouait paquet par paquet (voir plus bas : elle se dichotomise
+maintenant, 47 appels au lieu de 362), et le double `sync` qui purgait deux fois
 tout le cache d'écriture, et le montage de la clé avec les options du noyau
 (`data=ordered`, `barrier=1`, `relatime`) qui font payer une synchronisation par
 transaction de métadonnées — sur ~40 000 créations de fichiers, c'est la vraie
@@ -145,10 +146,41 @@ différence entre écrire une ISO et écrire une distribution. La clé est mont�
 avec `noatime,nobarrier,data=writeback` pendant l'installation, et retombe
 proprement sur les défauts si le noyau refuse.
 
+**L'installeur dit maintenant où le temps est passé.** Il ne chronométrait
+aucune étape : pendant dix-huit tours, répondre à « c'est trop long » n'a été
+que déduction. Il mesure désormais quatre choses, qui ont quatre causes
+différentes et dont une seule est réparable ici :
+
+```
+== Time spent (this run):
+   download   7m12s      le réseau : rien à accélérer, seulement à éviter
+   extract    1h04m      la clé et son port : USB 2, c'est de la physique
+   packages   23m40s     réseau + clé : le seul que l'installeur peut réduire
+   modules    0m18s      microprogrammes ChromeOS copiés sur l'USB
+```
+
+Le total s'affiche **aussi quand l'installation échoue**, avant le message
+d'erreur : « ça a échoué après 3 h » et « ça a échoué après 4 minutes » sont deux
+problèmes différents. Les nombres vont dans `/var/tmp/tarkin-install.log`, donc
+une photo n'est même plus nécessaire.
+
+À l'intérieur du pas `packages`, deux durées sont séparées parce que leurs
+solutions n'ont rien en commun : `catchup` (le `pacman -Syu` qui rattrape la
+racine) et `install` (les 181 paquets d'Omarchy).
+
 Ce qui **reste** téléchargé, et qui ne peut pas être évité : ce que les dépôts
 publient après la fabrication de l'archive. Une clé installée aujourd'hui et
 reprise dans trois mois doit récupérer les mises à jour — c'est le prix d'un
 système à jour, pas un défaut de l'installeur.
+
+**Et cette archive ne bouge pas.** La racine Arch Linux ARM servie par défaut est
+un fichier de release GitHub figé : **791 Mio, construit le 16 novembre**. Elle
+est essayée *avant* l'officielle, donc chaque installation part avec quelques
+semaines de retard, et le `pacman -Syu` du pas `catchup` paie cet écart — en
+téléchargement *et* en écriture, sur la clé. C'est la part de durée qui ne
+diminuera jamais toute seule, et c'est exactement ce que le chronomètre
+`catchup` mesure. Le jour où ce nombre sera affiché, il dira s'il faut publier
+une image plus récente ou préchauffer le cache de paquets.
 
 **GNOME n'est plus installé sur une clé Omarchy.** Le script du projet de base
 l'installait parce que, sur un Arch nu, c'est lui le bureau. Ici le bureau est
@@ -341,7 +373,7 @@ vendor/boot-arch-linux-on-CM1406/  l'installeur de base v1.70 et son payload Oma
 versions.env                   épinglages et empreintes de la version
 scripts/build-overlay.sh       l'archive de release (utilisée par les tests et la CI)
 scripts/sync-omarchy-lists.sh  mainteneur : rafraîchit listes + gabarits
-tests/                         122 tests : syntaxe bash, bibliothèques, disposition,
+tests/                         124 tests : syntaxe bash, bibliothèques, disposition,
                                cohérence, et un test par échec réellement observé
 docs/                          installation, récupération, guide, mises à jour, architecture,
                                disque interne, release
