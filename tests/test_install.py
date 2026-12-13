@@ -858,6 +858,55 @@ class VendoredInstaller(unittest.TestCase):
         self.assertIn("log \"$p: retrying without a database refresh", branch)
         self.assertIn('log "$p: refreshing the package database and retrying"', branch)
 
+    def test_gnome_is_never_installed_on_an_omarchy_stick(self):
+        """install-hyprland.sh installs GNOME because on a bare Arch it IS the
+        desktop. Here Omarchy's desktop is Hyprland: GNOME's 19 packages are
+        downloaded, unpacked and configured for nothing - over an hour on USB 2,
+        and the twentieth run spent it before failing on the compositor."""
+        text = (self.VENDOR / "install-hyprland.sh").read_text()
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        # 1. The flag exists and the gnome list is behind it.
+        self.assertIn("--no-gnome) NO_GNOME=1", code)
+        self.assertIn("if (( NO_GNOME )); then", code)
+        gnome_at = code.index("local gnome_core=")
+        self.assertLess(code.index("if (( NO_GNOME )); then"), gnome_at,
+                        "the gnome list is not inside the NO_GNOME guard")
+        # 2. Both of this repository's callers pass it.
+        for name in ("omarchy/install-omarchy.sh",
+                     "rootfs/usr/local/bin/install-graphic.sh"):
+            caller = "\n".join(l for l in (self.VENDOR / name).read_text().splitlines()
+                                if not l.lstrip().startswith("#"))
+            self.assertIn("--no-gnome", caller, f"{name} does not pass --no-gnome")
+        # 3. It is incompatible with --with-gdm, which is part of GNOME.
+        self.assertIn("--no-gnome cannot be combined with --with-gdm", code)
+
+    def test_a_missing_compositor_does_not_throw_away_the_gpu(self):
+        """The twentieth run read "Hyprland is missing after the package step"
+        and died there, after installing everything: the GPU stack had not been
+        built yet, so the machine got neither the desktop nor the acceleration.
+        The GPU stack does not need the compositor - only a compiler."""
+        text = (self.VENDOR / "install-hyprland.sh").read_text()
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        # gcc stays fatal: everything below compiles with it.
+        self.assertIn('command -v gcc >/dev/null 2>&1 || die "gcc is missing', code)
+        # The compositor does not.
+        self.assertIn("HYPRLAND_MISSING=1", code)
+        # Any fatal path on the missing compositor is the regression, whatever
+        # the operator looks like: the old line was a `|| die`, but writing
+        # `die` on its own line is the same bug and must fail too.
+        # Executable lines only: the comment above quotes the old message on
+        # purpose, to say what the twentieth run read.
+        # The gcc line carries the same message and MUST stay fatal, so match
+        # on the loop variable: that is the compositor, not the compiler.
+        for line in code.splitlines():
+            if not line.lstrip().startswith("#") \
+               and "die" in line and "\"$c is missing after the package step" in line:
+                self.fail(f"a missing compositor is still fatal: {line.strip()}")
+        # And the last step must not fail when it is known to be missing.
+        wrapper = code[code.index("test_wrapper() {"):]
+        self.assertIn("if (( HYPRLAND_MISSING )); then", wrapper[:600],
+                      "test_wrapper still fails the run when the compositor is absent")
+
     def test_the_installer_says_which_usb_port_is_in_use(self):
         """The single largest factor in the duration, and the installer used to
         say nothing about it: 4.5 GiB over USB 2 is measured in hours, over

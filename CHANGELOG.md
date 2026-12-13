@@ -61,6 +61,53 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — GNOME n'a rien à faire sur une clé Omarchy
+
+La vingtième capture est décisive, et elle montre autre chose que la précédente :
+
+```
+Creating group 'gdm' with GID 128
+Creating user 'colord' with UID 958
+(19/19) Compiling GSettings XML schema files...
+[-] Hyprland is missing after the package step
+```
+
+**C'était GNOME.** `install-hyprland.sh` installe 19 paquets GNOME, parce que sur
+un Arch nu c'est GNOME le bureau. Ici le bureau est Hyprland : ces 19 paquets
+étaient téléchargés, extraits et configurés **pour rien**, par-dessus les 181
+d'Omarchy.
+
+### C'est une régression que j'ai créée
+
+Ce script n'atteignait jamais son étape paquets avant : il mourait à l'étape 3
+avec `gcc is missing`. En installant `gcc` au tour précédent, je l'ai rendu
+vivant — et il a fait tout ce qu'il fait, GNOME compris. Le correctif d'un
+problème a révélé le suivant, ce qui est le lot de ce projet depuis le début.
+
+### Ce qui change
+
+1. **`--no-gnome`** : l'option existe, et `install-omarchy.sh` comme
+   `install-graphic.sh` la passent. 19 paquets sortent du chemin.
+   `--with-gdm` la refuse, puisque GDM fait partie de GNOME.
+2. **`hyprland` manquant n'est plus fatal.** Le script s'arrêtait là — après
+   avoir tout installé, et **avant** de construire le GPU. Résultat : ni bureau,
+   ni accélération. Le userspace Mali n'a besoin ni de Hyprland ni de son
+   config : seulement d'un compilateur. `gcc` reste fatal, `Hyprland` non, et
+   `test_wrapper` ne fait plus échouer un run dont il connaît la cause.
+
+### Trois tests à moi étaient faux en écrivant ceux-ci
+
+- l'un cherchait `|| die "` et la régression écrit `die "` seul : insensible à la
+  forme, maintenant ;
+- un autre excluait les commentaires, mais pas la ligne `gcc` qui porte **le même
+  message** et doit rester fatale : il se piégeait lui-même ;
+- un troisième échouait sur le code sain parce qu'un commentaire cite l'ancien
+  message — il filtre maintenant les commentaires.
+
+Chacun a été vérifié en réintroduisant la régression : il échoue bien.
+
+122 tests (contre 120).
+
 ## Non publié — l'installeur dit enfin sur quel port on est
 
 Demande : « copie exactement le projet de base et adapte-le ». Vérifié avant de
