@@ -47,7 +47,7 @@ installations réelles sur un CM1406 ont eu lieu pour en arriver là.
 | Bureau Hyprland démarré tout seul | **pas encore observé sur cette machine** |
 | GPU Mali (libmali de ChromeOS + shim EGL) | chaîne installée, **rendu non observé** |
 | Clonage sur l'eMMC (`cmed-install-emmc`) | fourni, **pas encore essayé** |
-| Mécanique (syntaxe, bibliothèques, disposition) | 112 tests, sans matériel |
+| Mécanique (syntaxe, bibliothèques, disposition) | 115 tests, sans matériel |
 
 ### Le blocage, et comment il est contourné
 
@@ -127,12 +127,24 @@ VT2 de ChromeOS.
 
 ### Combien de temps, et pourquoi c'est long
 
-| Étape | Durée |
-|---|---|
-| Téléchargement de la racine Arch Linux ARM (~700 Mo) | 5–15 min, **mis en cache** : une reprise ne le refait pas |
-| **Extraction sur la clé (4,5 Go, ~30 000 fichiers)** | **25 min en USB 3, jusqu'à 2 h en USB 2** |
-| `pacman -Syu` (mise à jour complète de la racine) | 10–30 min |
-| Paquets d'Omarchy | 10–40 min selon le Wi-Fi |
+| Étape | Durée | Ce qui la raccourcit |
+|---|---|---|
+| Racine Arch Linux ARM (~800 Mo) | 5–15 min | **évitée** si le fichier est à côté de l'archive |
+| **Extraction sur la clé (4,5 Go, ~30 000 fichiers)** | **25 min en USB 3, jusqu'à 2 h en USB 2** | rien : c'est de l'écriture USB pure |
+| `pacman -Syu` (mise à jour complète de la racine) | 10–30 min | **évitée** à partir de la 2ᵉ installation (cache) |
+| Paquets d'Omarchy (181 + dépendances) | 10–40 min selon le Wi-Fi | **évitée** à partir de la 2ᵉ installation (cache) |
+
+Deux choses évitent les téléchargements, et aucune ne demande de reconstruire
+quoi que ce soit :
+
+- **La racine.** L'installeur de référence cherche tout seul
+  `ArchLinuxARM-aarch64-latest.tar.gz` dans `/var/tmp`, puis dans les dossiers
+  Téléchargements. Déposez-le **à côté de l'archive** (`omarchy-cm1406-v<version>/`)
+  et il est utilisé tel quel : 800 Mo qui ne passent pas par le réseau.
+- **Les paquets.** Le cache pacman de la clé est monté dans le chroot, et pacman
+  réutilise un paquet déjà présent au lieu de le retélécharger. **La deuxième
+  installation sur la même clé ne télécharge donc pas les 181 paquets Omarchy** —
+  les quelques gigaoctets qui pèsent le plus lourd.
 
 **L'extraction est le gros du temps, et c'est de l'écriture USB pure : il n'y a
 pas de raccourci.** Une clé USB 3.0 divise ce temps par cinq environ. Une ligne
@@ -293,7 +305,7 @@ vendor/boot-arch-linux-on-CM1406/  l'installeur de base v1.70 et son payload Oma
 versions.env                   épinglages et empreintes de la version
 scripts/build-overlay.sh       l'archive de release (utilisée par les tests et la CI)
 scripts/sync-omarchy-lists.sh  mainteneur : rafraîchit listes + gabarits
-tests/                         112 tests : syntaxe bash, bibliothèques, disposition,
+tests/                         115 tests : syntaxe bash, bibliothèques, disposition,
                                cohérence, et un test par échec réellement observé
 docs/                          installation, récupération, guide, mises à jour, architecture,
                                disque interne, release

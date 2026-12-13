@@ -211,6 +211,28 @@ run_base() {
   # It is placed next to the reference installer's own work (/var/tmp, its
   # WORK), and install-usb.sh copies it under $MNT at the package step, which
   # is the only place that can reach the stick's filesystem.
+  # The reference installer downloads the Arch Linux ARM rootfs (~800 MiB) unless
+  # it finds the tarball by itself. Its go.sh looks in /var/tmp and in the
+  # Downloads folders, but NOT next to its own files - and the place a user
+  # naturally drops an image to "integrate" it is exactly there, beside the
+  # archive they extracted.
+  #
+  # So it is put where go.sh already looks. Copy, not move: the stage directory
+  # must stay usable if this attempt is abandoned. A user who does nothing
+  # downloads as before; nothing changes for them.
+  if [[ ! -f /var/tmp/ArchLinuxARM-aarch64-latest.tar.gz ]]; then
+    local img
+    for img in "$dir/ArchLinuxARM-aarch64-latest.tar.gz" \
+               "$dir"/../ArchLinuxARM-aarch64-latest.tar.gz; do
+      if [[ -f "$img" ]]; then
+        cmed_info "Found the rootfs beside the archive: nothing to download for it"
+        cp -f "$img" /var/tmp/ArchLinuxARM-aarch64-latest.tar.gz || true
+        [[ -f "$img.md5" ]] && cp -f "$img.md5" /var/tmp/ArchLinuxARM-aarch64-latest.tar.gz.md5 || true
+        break
+      fi
+    done
+  fi
+
   local payload=/var/tmp/omarchy-cmed-payload
   rm -rf "$payload"; mkdir -p "$payload"
   cp -a "$dir/omarchy/." "$payload/"

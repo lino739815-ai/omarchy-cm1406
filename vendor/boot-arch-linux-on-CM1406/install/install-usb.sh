@@ -80,6 +80,25 @@ in_chroot() {
     done
     mount --rbind /sys "$M/sys";  mount -o remount,bind,ro "$M/sys" 2>/dev/null || true
     mount --rbind /dev "$M/dev"
+    # A package cache shared between sticks. The /var/cache/pacman/pkg of the
+    # is where pacman already puts its downloads, and pacman uses a file that is
+    # already there instead of fetching it again - so one bind mount makes the
+    # SECOND installation avoid downloading every package the first one already
+    # fetched. That is the bulk of the traffic: 181 Omarchy packages plus their
+    # dependencies, a few gigabytes, on the same link as the rootfs.
+    #
+    # The cache is on the stick itself, not on /var/tmp: the ChromeOS /var/tmp is
+    # small and would not hold it, while the stick is 32 GiB and is about to
+    # receive the whole system anyway. It survives on the stick, so a repair run
+    # months later also skips the downloads.
+    #
+    # Boundaries matter more than the feature here: the mount is only made when
+    # the directory already exists, so nothing is ever created on a filesystem
+    # this code has not chosen to write to, and a failure is not fatal - falling
+    # back to downloading is always correct.
+    if [[ -d "$M/var/cache/pacman/pkg" ]]; then
+      mount --bind "$M/var/cache/pacman/pkg" "$M/var/cache/pacman/pkg" 2>/dev/null || true
+    fi
     mount -t tmpfs tmpfs "$M/tmp"
     exec chroot "$M" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin HOME=/root TERM=dumb LANG=C "$@"
   ' _ "$MNT" "$@"
