@@ -250,6 +250,12 @@ run_base() {
     return 0
   fi
 
+  # Where downloaded packages are kept between runs. On the ChromeOS side, next
+  # to the rootfs download, so that `--fresh` (which reformats the stick) does
+  # not destroy the cache: the second stick then downloads no package at all.
+  # Exported explicitly rather than relying on inheritance through go.sh.
+  export CMED_PKG_STORE="${CMED_PKG_STORE:-/var/tmp/tarkin-install/packages}"
+
   local -a envs=("CONFIRM_ERASE=$dev")
   if [[ -n "${CMED_PASSWORD_FILE:-}" ]]; then
     [[ -r "$CMED_PASSWORD_FILE" ]] || cmed_die "$CMED_PASSWORD_FILE is not readable."
