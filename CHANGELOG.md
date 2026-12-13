@@ -38,15 +38,16 @@ noyau ne distingue pas une page sale d'une page utile quand il manque de RAM.
 
 ### Vérification de l'archive locale
 
-`--alarm <fichier>` acceptait **n'importe quel** fichier sans un seul contrôle :
-ni taille, ni md5, ni signature. Une copie tronquée était écrite sur la clé et
-échouait plus tard, pendant l'extraction, sur un message de `bsdtar` qui ne
-nommait pas la cause.
+Une version antérieure de ce journal affirmait que `--alarm <fichier>`
+n'appliquait **aucun** contrôle. C'était faux, et la vérification l'a montré :
+le md5 et la signature étaient déjà contrôlés, non pas dans `get_rootfs` mais
+dans le bloc global qui suit, **317 lignes avant** le premier effacement.
 
-Le chemin local applique maintenant les règles du chemin téléchargé, et
-**refuse** au lieu d'avertir : archive vide, `.md5` absent, ou somme qui ne
-correspond pas arrêtent l'installation **avant** que le disque soit effacé. La
-signature est vérifiée quand un `.sig` est présent à côté.
+Ce que ce bloc ne peut pas attraper : une archive **vide** ou tronquée dont le
+`.md5` concorde avec elle — le md5 d'un fichier vide est un
+`d41d8cd98f00b204e9800998ecf8427e` parfaitement valide et concordant. C'est ce
+trou, et lui seul, que comble le test de taille ajouté ici, avec un message qui
+nomme la cause au lieu de laisser `bsdtar` échouer des heures plus tard.
 
 ### `install.sh` ne copie plus l'archive
 

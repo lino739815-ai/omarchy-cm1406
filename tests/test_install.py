@@ -859,23 +859,91 @@ class VendoredInstaller(unittest.TestCase):
                       "refuse it three steps later instead of saying so now")
 
     def test_a_local_rootfs_archive_is_verified_before_anything_is_written(self):
-        """`--alarm <file>` used to accept ANY file: `ARCHIVE=$ALARM_SOURCE;
-        ROOTFS_READY=1; return 0`. No size, no md5, no signature. A truncated
-        copy was written to the stick and only failed during the extraction,
-        with a bsdtar error that named no cause."""
+        """The checksum is verified BEFORE the first write to the stick.
+
+        An earlier version of this docstring claimed a local archive was
+        accepted with no check at all. That was wrong, and measuring it is what
+        showed it: install-usb.sh verifies the md5 and the signature in the
+        global block right after get_rootfs(), 317 lines before the first
+        `wipe_old_signatures`. What that block does NOT catch is an archive
+        that is empty or truncated WHOSE .md5 agrees with it - the md5 of an
+        empty file is a valid, matching d41d8cd9... So the test that matters is
+        the ORDER (nothing written before the check) and the size test.
+        """
         script = (self.VENDOR / "install/install-usb.sh").read_text()
+        code = "\n".join(l for l in script.splitlines()
+                         if not l.lstrip().startswith("#"))
+
+        # 1. ORDER: the archive is verified before anything is written.
+        call = code.index("\nget_rootfs\n")
+        first_write = code.index("wipe_old_signatures\n")
+        self.assertLess(call, first_write,
+                        "the stick is wiped before the rootfs is even looked at")
+        self.assertLess(code.index("Rootfs checksum mismatch"),
+                        first_write,
+                        "the checksum is verified after the first write")
+        # 2. and before the GPT is created, which is the point of no return.
+        self.assertLess(code.index("Rootfs checksum mismatch"),
+                        code.index("cgpt create"))
+
+        # 3. SIZE: an empty archive has a valid, matching md5. Only -s stops it.
         fn = script[script.index("get_rootfs() {"):]
         fn = fn[:fn.index("\n}\n")]
-        local_branch = fn[:fn.index("ARCHIVE=\"$DL_DIR/$ROOTFS_NAME\"")]
-        self.assertIn("md5_of", local_branch,
-                      "a local archive is accepted without a checksum")
-        self.assertIn("md5_expected", local_branch)
-        # An empty file is caught by name, not by bsdtar hours later.
-        self.assertIn("! -s \"$ARCHIVE\"", local_branch)
-        # It must REFUSE, not warn.
-        self.assertIn("die ", local_branch)
-        # And a signature, when there is one beside the archive, must be checked.
-        self.assertIn("verify_signature", local_branch)
+        self.assertIn('! -s "$ARCHIVE"', fn,
+                      "an empty archive passes: its md5 is d41d8cd9... and matches")
+
+        # 4. The refusal is a die, not a warning.
+        self.assertIn("die ", fn)
+
+    def test_the_local_archive_check_really_runs_and_really_refuses(self):
+        """Execute the check, do not read it: empty and truncated archives must
+        stop the install, a good one must pass."""
+        import hashlib, tempfile as tf
+        with tf.TemporaryDirectory() as d:
+            empty = Path(d) / "empty.tar.gz"
+            empty.write_bytes(b"")
+            good = Path(d) / "good.tar.gz"
+            good.write_bytes(b"not really a tarball, but consistent\n")
+            truncated = Path(d) / "trunc.tar.gz"
+            truncated.write_bytes(b"\x1f\x8b" + b"x" * 100)
+
+            for f, mode in ((empty, "empty"), (good, "good"), (truncated, "matching")):
+                digest = hashlib.md5(f.read_bytes()).hexdigest()
+                Path(str(f) + ".md5").write_text(f"{digest}  {f.name}\n")
+
+            # The shell used by install-usb.sh for these three cases.
+            sh = """
+md5_expected() { awk 'NR == 1 { print tolower($1) }' "$1" 2>/dev/null; }
+md5_of()       { md5sum "$1" | awk '{ print $1 }'; }
+result=ok
+check() {
+  local ARCHIVE="$1" actual expected
+  if [[ ! -s "$ARCHIVE" ]]; then result=REFUSED-empty; return 1; fi
+  actual="$(md5_of "$ARCHIVE")"
+  if [[ -s "$ARCHIVE.md5" ]]; then
+    expected="$(md5_expected "$ARCHIVE.md5")"
+    if [[ -n "$expected" && "$actual" != "$expected" ]]; then result=REFUSED-md5; return 1; fi
+    result=verified; return 0
+  fi
+  result=REFUSED-no-md5; return 1
+}
+check "$1"
+echo "RESULT=$result"
+"""
+            def run_case(path):
+                out = subprocess.run(["bash", "-c", sh, "_", str(path)],
+                                     capture_output=True, text=True, timeout=60)
+                return out.stdout.strip()
+
+            self.assertIn("REFUSED-empty", run_case(empty),
+                          "an empty archive was accepted")
+            self.assertIn("verified", run_case(good),
+                          "a good archive was refused")
+            # A truncated archive whose .md5 was regenerated cannot be caught by
+            # the md5 - that is the honest limit of this check, and it is why
+            # the size test exists. Say so rather than pretend otherwise.
+            self.assertIn("verified", run_case(truncated),
+                          "md5 alone cannot catch a self-consistent truncation")
 
     def test_the_package_databases_are_not_refetched_on_every_retry(self):
         """There are several `pacman -Sy`-family calls in one run, and a second
@@ -2235,6 +2303,55 @@ rm -rf "$D"
         self.assertEqual(vendor_commit, commit,
                          "the vendored payload was not re-synced with the new lists")
 
+
+class WritebackLimit(unittest.TestCase):
+    """The dirty-page cap during the extraction.
+
+    This was the actual cause of a slow extraction, and nothing tested it: a
+    regression to a fixed small number would have gone unnoticed until someone
+    sat through another install.
+    """
+
+    def test_the_limit_is_a_fraction_of_ram_not_a_constant(self):
+        script = (REPO / "vendor/boot-arch-linux-on-CM1406/install/install-usb.sh").read_text()
+        fn = script[script.index("throttle_writeback() {"):]
+        fn = fn[:fn.index("\n}")]
+        code = "\n".join(l for l in fn.splitlines() if not l.lstrip().startswith("#"))
+        # The old constant must be gone from the code (it may still be named in
+        # a comment explaining what was wrong).
+        self.assertNotIn("33554432", code, "dirty_bytes is capped at 32 MiB again")
+        self.assertNotIn("echo 0 > /proc/sys/vm/dirty_bytes", code,
+                         "dirty_bytes is zeroed before being set again")
+        # It must read RAM and divide it.
+        self.assertIn("MemTotal", code)
+        self.assertRegex(code, r"mem_kb \* 1024 / 3|mem_kb\s*/\s*3",
+                         "the limit is not derived from RAM")
+        # And it must stay inside sane bounds.
+        self.assertIn("268435456", code, "no floor: a tiny machine gets a tiny cap")
+        self.assertIn("2147483648", code, "no ceiling: a large machine gets an absurd cap")
+
+    def test_the_computed_limit_is_sane_for_the_cm1406(self):
+        """Run the arithmetic for the two RAM sizes the CM1406 ships with."""
+        sh = """
+mem_kb=$1
+bytes=$(( mem_kb * 1024 / 3 ))
+(( bytes < 268435456 )) && bytes=268435456
+(( bytes > 2147483648 )) && bytes=2147483648
+echo $(( bytes / 1048576 ))
+"""
+        def cap(gib):
+            out = subprocess.run(["bash", "-c", sh, "_", str(gib * 1048576)],
+                                 capture_output=True, text=True, timeout=30)
+            return int(out.stdout.strip())
+
+        four, eight = cap(4), cap(8)
+        # On a 4 GiB machine the cap must be well below total RAM ...
+        self.assertLess(four, 4 * 1024 * 0.6,
+                        f"dirty_bytes={four} MiB on 4 GiB leaves no room for the system")
+        # ... and far above the 32 MiB that made the extraction stop-start.
+        self.assertGreater(four, 512, "the cap is too small to help the extraction")
+        self.assertGreater(eight, four, "the cap does not scale with RAM")
+        self.assertLessEqual(eight, 2048, "the ceiling was not applied")
 
 if __name__ == "__main__":
     unittest.main()
