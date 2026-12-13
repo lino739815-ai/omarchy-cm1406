@@ -61,6 +61,68 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — les téléchargements évités, pas embarqués
+
+Demande : « le script télécharge plein de trucs, intègre-les dans les fichiers
+pour que ça aille plus vite ». Le but — que ça aille plus vite — est atteint.
+La méthode ne peut pas être « tout embarquer dans le dépôt », et voici pourquoi,
+vérifié :
+
+- la racine Arch Linux ARM pèse **~800 Mo** compressée ;
+- les **181 paquets** d'Omarchy plus leurs dépendances aarch64, **1,5 à 2,5 Gio** ;
+- le dépôt fait **3,6 Mo**, et l'environnement de développement ne peut même pas
+  joindre les miroirs Arch (vérifié : `000` sur `archlinuxarm.org` et
+  `mirror.archlinuxarm.org`). Il n'y a donc aucun moyen d'obtenir ces fichiers,
+  ni de les livrer.
+
+Ce qui est fait à la place, et qui supprime les téléchargements au lieu de les
+accélérer :
+
+### 1. La racine est déjà évitée — maintenant, sans manipulation
+
+`go.sh` cherche `ArchLinuxARM-aarch64-latest.tar.gz` dans `/var/tmp` puis dans
+les dossiers Téléchargements, mais **pas à côté de ses propres fichiers** — or
+c'est là qu'on dépose une image pour « l'intégrer ». `install.sh` la copie
+maintenant à l'endroit où `go.sh` la cherche déjà. Rien à changer dans
+l'installeur de référence, et 800 Mo qui ne passent pas par le réseau.
+
+### 2. Les bases de paquets ne sont plus retéléchargées
+
+Un run fait plusieurs `pacman -Sy` (4b, la config de secours, les reprises de
+l'étape 6). Un marqueur `/var/lib/omarchy-cmed/synced-at` note la dernière
+réussite, et une reprise de moins de 30 minutes saute le rafraîchissement. Le
+marqueur n'est écrit **qu'après** un `-Syy` réussi : un échec ne peut pas passer
+pour un succès.
+
+### 3. Les paquets ne sont plus retéléchargés à la 2ᵉ installation
+
+`in_chroot` monte en `--bind` le `/var/cache/pacman/pkg` de la cible. pacman
+réutilise un paquet déjà présent au lieu de le récupérer : **la deuxième clé ne
+télécharge pas les 181 paquets.** C'est le plus gros du trafic.
+
+Le montage n'est fait que si le dossier existe déjà (rien n'est créé sur un
+système de fichiers que ce code n'a pas choisi d'écrire) et un échec n'est jamais
+fatal — on retombe simplement sur le téléchargement.
+
+### Ce qui n'est pas vérifié, et qui est écrit comme tel
+
+Le montage n'a **pas pu être testé ici** : le bac à sable n'autorise pas
+`mount`. La condition (`-d`) et le repli (`|| true`) le sont. Sur la machine,
+c'est une ligne de plus dans le chroot de l'installeur de référence.
+
+### Deux tests faux, corrigés
+
+- Un test faisait de la chirurgie sur une chaîne puis vérifiait l'absence de ce
+  qu'il venait de retirer : il ne pouvait pas échouer.
+- L'autre filtrait les commentaires avant de chercher une apostrophe dans un
+  bloc `bash -c '…'` — donc il était **aveugle au seul cas possible**. Une
+  apostrophe dans un commentaire de ce bloc ferme le quote et casse le script ;
+  c'est arrivé pendant ce tour (`ChromeOS's`), `bash -n` l'a dit. Le test lit
+  maintenant le texte brut, et il a été vérifié en réintroduisant l'apostrophe :
+  il échoue bien.
+
+115 tests (contre 112).
+
 ## Non publié — le README repasse à la vérité
 
 Vérification demandée : « le README est-il à jour ? » Il ne l'était pas. Neuf

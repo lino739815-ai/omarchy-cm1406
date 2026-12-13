@@ -75,6 +75,34 @@ USER_NAME="$(tr -d '[:space:]' <"$HERE/INSTALL_USER" 2>/dev/null)"
 USER_NAME="${USER_NAME:-alarm}"
 DEADLINE="${OMARCHY_DEADLINE:-300}"
 
+# Cache the package DATABASES, so a second attempt does not download them again.
+#
+# `pacman -Sy` fetches a fresh copy of every repository index on each run: a few
+# megabytes over the same link the rootfs and the packages use, and this script
+# runs `-Sy` in several places (4b's full upgrade, the rescue config, step 6's
+# stubborn retries). On a slow connection, on a third attempt, that is a minute
+# of pure repetition each time. "Packages are installed from the cache" is a
+# different matter - that is the stick's own /var/cache/pacman/pkg, see below.
+#
+# A marker records that the databases were refreshed recently; the caller still
+# does a plain `-Sy`-free `-S`, which pacman happily does against the existing
+# indexes. The marker is touched only AFTER a successful refresh, so a failed
+# attempt never leaves the cache looking fresh.
+SYNC_MARKER=/var/lib/omarchy-cmed/synced-at
+SYNC_TTL_MINUTES="${OMARCHY_SYNC_TTL:-30}"
+# Both are plain numbers; a malformed value must not silently disable the check.
+[[ "$SYNC_TTL_MINUTES" =~ ^[0-9]+$ ]] || SYNC_TTL_MINUTES=30
+mirrors_are_fresh() {
+  [[ -e "$SYNC_MARKER" ]] || return 1
+  local age
+  age=$(( ( $(date +%s) - $(stat -c %Y "$SYNC_MARKER") ) / 60 ))
+  (( age < SYNC_TTL_MINUTES ))
+}
+mark_mirrors_fresh() {
+  mkdir -p "$(dirname "$SYNC_MARKER")" 2>/dev/null || true
+  : >"$SYNC_MARKER" 2>/dev/null || true
+}
+
 log "Omarchy $OMARCHY_VERSION ($CHANNEL channel) is going into this rootfs"
 
 # --- 1. a working resolver ---------------------------------------------------
@@ -363,6 +391,9 @@ if (( RESUME_SKIP_UPDATE )); then
   log "package database already updated by an earlier attempt; not repeating it"
 else
   log "Updating the rootfs (pacman -Syu) - this is what makes hyprland installable"
+  # `-Syy` is not used here: a plain `-Syu` reuses the indexes already on disk
+  # unless they are old, which is exactly what the marker is for.
+
   # --ignore on the command line as well as in [options]: belt and braces on
   # the boot path, exactly as the reference installer does it. IgnorePkg in
   # pacman.conf is the mechanism; this is the same list, stated where a future
@@ -373,6 +404,7 @@ else
     mkdir -p "$(dirname "$UPDATE_MARKER")" 2>/dev/null || true
     : >"$UPDATE_MARKER" 2>/dev/null || true
     log "rootfs updated"
+    mark_mirrors_fresh
   else
     warn "the full upgrade did not finish; continuing (the package set may still work)"
     tail -n 6 /var/log/omarchy-install.log 2>/dev/null | sed 's/^/      /' >&2 || true
@@ -727,7 +759,12 @@ install_pkg_stubborn() {
     pacman -S --needed --noconfirm --noprogressbar "$p" >>/var/log/omarchy-install.log 2>&1 && return 0
     (( attempt == 3 )) && break
     case "$attempt" in
-      1) log "$p: refreshing the package database and retrying"; pacman -Syy --noconfirm >>/var/log/omarchy-install.log 2>&1 || true ;;
+      1) if mirrors_are_fresh; then
+           log "$p: retrying without a database refresh (refreshed less than ${SYNC_TTL_MINUTES} min ago)"
+         else
+           log "$p: refreshing the package database and retrying"
+           pacman -Syy --noconfirm >>/var/log/omarchy-install.log 2>&1 && mark_mirrors_fresh || true
+         fi ;;
       2) log "$p: installing the dependency the failure named, then retrying"
          # Name the thing pacman could not resolve, if it named one, and ask for
          # it directly: on this repository set, hyprgraphics has been seen to be

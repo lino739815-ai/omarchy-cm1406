@@ -824,6 +824,65 @@ class VendoredInstaller(unittest.TestCase):
         self.assertLess(code.index("hyprland_matches_alarm() {"),
                         code.index("install_hyprland_first() {"))
 
+    def test_a_rootfs_beside_the_archive_is_used_instead_of_downloaded(self):
+        """The reference installer's go.sh looks for the tarball in /var/tmp and
+        in the Downloads folders - but not next to its own files, which is where
+        a user drops an image to integrate it. install.sh puts it where go.sh
+        already looks, so integrating an image needs no new plumbing."""
+        text = (REPO / "install.sh").read_text()
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        self.assertIn("/var/tmp/ArchLinuxARM-aarch64-latest.tar.gz", code)
+        self.assertIn('"$dir/ArchLinuxARM-aarch64-latest.tar.gz"', code)
+        # It must be a COPY: the stage directory has to survive an abandoned run.
+        self.assertIn("cp -f", code)
+        self.assertNotIn("mv -f", code)
+        # And it must never overwrite an image that is already there.
+        self.assertIn("[[ ! -f /var/tmp/ArchLinuxARM-aarch64-latest.tar.gz ]]", code)
+
+    def test_the_package_databases_are_not_refetched_on_every_retry(self):
+        """There are several `pacman -Sy`-family calls in one run, and a second
+        attempt repeated them all. A marker records the last successful refresh
+        and the stubborn retry skips the refresh when it is recent."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        code = "\n".join(l for l in script.splitlines() if not l.lstrip().startswith("#"))
+        self.assertIn("mirrors_are_fresh() {", code)
+        self.assertIn("mark_mirrors_fresh", code)
+        # The refresh sits behind the freshness test, and its success is what
+        # records the marker - a failed refresh must never look fresh.
+        start = code.index("1) if mirrors_are_fresh; then")
+        branch = code[start:code.index("esac", start)]
+        self.assertIn("pacman -Syy", branch, "the retry path lost its refresh entirely")
+        self.assertIn("&& mark_mirrors_fresh", branch,
+                      "the refresh is not guarded by its own success")
+        # The branch has two arms: skip the refresh, or do it.
+        self.assertIn("log \"$p: retrying without a database refresh", branch)
+        self.assertIn('log "$p: refreshing the package database and retrying"', branch)
+
+    def test_the_package_cache_is_shared_through_a_bind_mount(self):
+        """pacman uses a package file that is already in its cache instead of
+        downloading it again, so one bind mount means the SECOND installation
+        skips every package the first one fetched."""
+        text = (self.VENDOR / "install/install-usb.sh").read_text()
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        self.assertIn('mount --bind "$M/var/cache/pacman/pkg" "$M/var/cache/pacman/pkg"', code)
+        # It lives inside in_chroot's single-quoted bash -c block: an apostrophe
+        # in that comment region closes the quote early and breaks the script.
+        # The block is single-quoted for bash -c, so an apostrophe ANYWHERE
+        # inside it - including in a comment - closes the quote early and
+        # breaks the whole script. This must be checked on the RAW text: an
+        # earlier version of this test ran on comment-stripped code and was
+        # therefore blind to the only case that can actually happen.
+        opener = text.index("bash -c '")
+        closer = text.index("' _ \"$MNT\"", opener)
+        body = text[opener + len("bash -c '"):closer]
+        self.assertNotIn("'", body,
+                         "an apostrophe inside in_chroot's bash -c block")
+        # And the mount really is inside that block, not somewhere else.
+        self.assertIn("mount --bind", body)
+        # Guarded by -d, and a failed mount must not stop the install.
+        self.assertIn('if [[ -d "$M/var/cache/pacman/pkg" ]]', code)
+        self.assertIn("2>/dev/null || true", code)
+
     def test_hyprland_does_not_poison_the_bulk_transaction(self):
         """hyprland is package 68 of the 181. pacman resolves a sync transaction
         as a whole, so one member it cannot satisfy makes the entire transaction
