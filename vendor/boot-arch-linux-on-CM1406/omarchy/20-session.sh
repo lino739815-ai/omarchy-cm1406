@@ -157,11 +157,13 @@ mkdir -p "$WANTS"
 # Which one owns the panel. The test is Hyprland, not the omarchy package.
 #
 # "omarchy" is a meta-package: on this architecture its own dependency graph is
-# what cannot be resolved (hyprland needs libhyprgraphics, which Arch Linux ARM
-# does not publish). Hyprland itself comes from Omarchy's aarch64 repository and
-# does install, so a stick can have a perfectly good compositor and a failed
-# meta-package. The previous test then chose the console - and the user, who
-# asked for a desktop, got a terminal on a machine that could have drawn.
+# what cannot be resolved. The compositor is a separate question and a separate
+# install (step 6 of install-omarchy.sh, which takes it from ALARM - see
+# hyprland_matches_alarm there for why Omarchy's own build cannot be used: it
+# asks for a libhyprgraphics soname that no aarch64 repository publishes).
+# So a stick can have a perfectly good compositor and a failed meta-package. The
+# previous test then chose the console - and the user, who asked for a desktop,
+# got a terminal on a machine that could have drawn.
 #
 # That is the whole point of this project: the desktop starts by itself. The
 # question is therefore "is there a compositor", and nothing else.

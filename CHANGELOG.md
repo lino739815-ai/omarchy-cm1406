@@ -61,6 +61,36 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — le README repasse à la vérité
+
+Vérification demandée : « le README est-il à jour ? » Il ne l'était pas. Neuf
+erreurs, dont trois qui auraient induit en erreur sur le fonctionnement même.
+
+- **« deux modifications » à l'installeur de base** → il y en a quatre, et deux
+  ne viennent pas d'Omarchy mais des essais réels (le compteur d'extraction, le
+  message dans le shell). Compté, pas estimé.
+- **« tout le reste du fichier est celui de la v1.70, octet pour octet »** →
+  faux, et vérifiable : `diff` avec l'amont fait 109 lignes sur 4 hunks. Le
+  texte dit maintenant que c'est la *séquence d'amorçage* qui est intacte, ce
+  qui est la vraie affirmation.
+- **la ligne de progression** était décrite telle qu'elle existait avant le
+  tour précédent (`… 1834 MiB, 12840 entries written`). Elle affiche
+  `… 1834 MiB written, 2266 MiB left on the stick`, et le README explique
+  pourquoi elle lit `df` et non l'arborescence.
+- **111 tests** → 112 (deux endroits).
+- **un bloc de commande dupliqué** (`sudo install-graphic.sh` deux fois de suite).
+- **l'étape 4e manquait** dans le tableau : la sortie de `hyprland` du lot, qui
+  est le correctif de durée du tour précédent.
+- **les étapes 5 et 6** ne mentionnaient ni le retrait de `hyprland` du lot ni
+  `alarm/hyprland`.
+- Un commentaire de `20-session.sh` affirmait encore qu'« Arch Linux ARM ne
+  publie pas hyprgraphics » : c'est désormais faux et c'est écrit ailleurs.
+
+Vérifié après coup, contre le code et pas contre la prose : la ligne de
+progression existe telle que décrite, le diff fait bien 109 lignes, les quatre
+hunks correspondent, `alarm/hyprland` est dans le code, les 112 tests passent,
+aucun lien interne n'est mort, et les six documents cités existent.
+
 ## Non publié — la durée : un seul lot, pas cent quatre-vingts
 
 `hyprland` est le paquet n° 68 sur 181 de `omarchy-base.packages`, et l'étape 5
