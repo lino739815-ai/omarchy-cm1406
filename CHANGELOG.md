@@ -61,6 +61,40 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — l'installeur dit enfin sur quel port on est
+
+Demande : « copie exactement le projet de base et adapte-le ». Vérifié avant de
+répondre : **c'est déjà ce dépôt**. `go.sh` et `install-hyprland.sh` sont
+identiques à l'octet à l'amont v1.70 ; seul `install-usb.sh` diffère, de 200
+lignes, et ce sont les ajouts Omarchy. Il n'y avait donc rien à recopier — mais
+en regardant ce qu'Arch fait et que je ne faisais pas, il restait deux choses.
+
+### 1. Le port USB, tu
+
+C'est **le** facteur de durée, et l'installeur n'en disait pas un mot : 4,5 Gio
+en USB 2 se comptent en heures, en USB 3 en dizaines de minutes. Le noyau expose
+la vitesse négociée dans `/sys`, elle est maintenant lue, dite, et c'est tout —
+l'installeur ne choisit pas le port à ta place, mais tu ne peux pas corriger ce
+qu'on ne te dit pas.
+
+### 2. Un débit, pas seulement un total
+
+`~33 MiB/s` à côté des MiB écrits. C'est le débit qui tombe à zéro qui veut dire
+« bloqué » ; un total qui stagne ne distingue pas « lent » de « mort ».
+
+Un défaut attrapé en écrivant : ma première formule était
+`(used - last_used) * 60 / 15`, qui **multiplie par quatre** au lieu de diviser.
+Mesuré, corrigé, et un test vérifie l'absence de la mauvaise forme dans le code
+exécutable.
+
+Un second, plus grave : `last_used` n'était pas initialisé avant la boucle, sous
+`set -u`. C'est **exactement** la forme du bug « line 525: todo: unbound
+variable » qui a coûté un run entier. Initialisé, et la simulation de trois
+échantillons passe sans erreur.
+
+120 tests (contre 118). Les deux nouveaux ont été vérifiés en réintroduisant
+chaque défaut : ils échouent bien.
+
 ## Non publié — la clé est montée comme un disque, pas comme une clé jetable
 
 Question posée : « pourquoi ça prend autant de temps alors qu'Arch, ça va
