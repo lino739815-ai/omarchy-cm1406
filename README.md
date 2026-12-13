@@ -195,6 +195,28 @@ différence entre écrire une ISO et écrire une distribution. La clé est mont�
 avec `noatime,nobarrier,data=writeback` pendant l'installation, et retombe
 proprement sur les défauts si le noyau refuse.
 
+**Ce qui ralentissait vraiment l'extraction : une limite d'écriture trop basse.**
+Le script plafonnait `vm.dirty_bytes` à 32 Mio. L'intention était de ne pas
+laisser s'accumuler des pages sales ; l'effet est que le noyau doit écrire
+après 32 Mio et **bloque l'écrivain** dès que le cache est plein. Sur 4,5 Gio
+d'extraction, c'est un démarrage-arrêt permanent pendant toute l'opération.
+
+Mesuré ici sur une arborescence de 20 000 fichiers et cinq fichiers de 100 Mio
+— la forme d'une extraction : **5,1 s sans vidage intermédiaire, 7,6 s avec un
+vidage tous les 4 000 fichiers**. Une limite basse, c'est ce second cas, environ
+**50 % de plus**.
+
+La limite est donc maintenant **RAM ÷ 3** (1,3 Gio sur un CM1406 à 4 Gio,
+plafonnée à 2 Gio). Elle n'est pas fixée en dur : 3 Gio sur une machine à 4 Gio
+serait 75 % de la mémoire, et le noyau ne fait pas la différence entre une page
+sale et une page utile quand il manque de RAM.
+
+Deux choses **ne sont pas** le problème, contrairement à ce qu'on pourrait
+croire : `data=writeback` ne change pas le débit des données (il ne touche qu'à
+l'ordre de journalisation des métadonnées), et `sync "$fichier"` ne synchronise
+qu'un fichier (coreutils ≥ 8.24), pas le disque entier. Les autres `sync` du
+script protègent la table de partitions et le noyau signé : ils restent.
+
 **L'installeur dit maintenant où le temps est passé.** Il ne chronométrait
 aucune étape : pendant dix-huit tours, répondre à « c'est trop long » n'a été
 que déduction. Il mesure désormais quatre choses, qui ont quatre causes

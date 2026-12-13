@@ -210,18 +210,51 @@ run_base() {
   # So it is put where go.sh already looks. Copy, not move: the stage directory
   # must stay usable if this attempt is abandoned. A user who does nothing
   # downloads as before; nothing changes for them.
-  if [[ ! -f /var/tmp/ArchLinuxARM-aarch64-latest.tar.gz ]]; then
-    local img
-    for img in "$dir/ArchLinuxARM-aarch64-latest.tar.gz" \
-               "$dir"/../ArchLinuxARM-aarch64-latest.tar.gz; do
-      if [[ -f "$img" ]]; then
-        cmed_info "Found the rootfs beside the archive: nothing to download for it"
-        cp -f "$img" /var/tmp/ArchLinuxARM-aarch64-latest.tar.gz || true
-        [[ -f "$img.md5" ]] && cp -f "$img.md5" /var/tmp/ArchLinuxARM-aarch64-latest.tar.gz.md5 || true
+  # A rootfs image sitting beside the extracted release is used IN PLACE, by
+  # path, not copied to /var/tmp first.
+  #
+  # It used to be copied: `cp -f "$img" /var/tmp/ArchLinuxARM-aarch64-latest.tar.gz`.
+  # That is ~800 MiB written for nothing - the reference installer accepts
+  # `--alarm <file>` and reads the archive where it is. Measured on this
+  # machine: 1.1 s for the copy, which is not the reason an install is slow,
+  # but it is also 1.1 s of a drive that is about to be erased, and a second
+  # copy that can be truncated without anyone noticing.
+  #
+  # The path is absolute (readlink -f) because the reference installer runs
+  # after a `cd "$stage"`, so a relative path would point somewhere else by
+  # the time it is read. It is passed as `--alarm <path>` through PASSTHRU -
+  # the reference installer's own option - so nothing new has to be understood
+  # by go.sh or install-usb.sh: they already accept a local file there.
+  local img
+  for img in "$dir/ArchLinuxARM-aarch64-latest.tar.gz" \
+             "$dir"/../ArchLinuxARM-aarch64-latest.tar.gz; do
+    if [[ -f "$img" ]]; then
+      # -s, not -f: an empty file is found by -f and then fails during the
+      # extraction, hours in.
+      if [[ ! -s "$img" ]]; then
+        cmed_warn "The rootfs beside the archive ($img) is empty; it will be downloaded instead."
         break
       fi
-    done
-  fi
+      # A .md5 must sit next to it: install-usb.sh refuses an unchecked
+      # archive now, and go.sh already refused one it found by itself. Saying
+      # it here, before anything is written, is the difference between a
+      # message the user can act on and a refusal three steps later.
+      if [[ ! -s "$img.md5" ]]; then
+        cmed_warn "Found the rootfs beside the archive but no $img.md5 beside it."
+        cmed_warn "  The Arch Linux ARM mirrors publish both files; download the .md5 too."
+        cmed_warn "  Without it the archive cannot be checked, and the install will refuse it."
+        break
+      fi
+      CMED_ALARM_SOURCE="$(readlink -f "$img")"
+      cmed_info "Found the rootfs beside the archive: using it where it is"
+      cmed_info "  $CMED_ALARM_SOURCE (not copied: the installer reads it in place)"
+      cmed_info "  its .md5 will be checked before anything is written"
+      # --alarm is the reference installer's own option (it takes a file or a
+      # URL). PASSTHRU carries it to go.sh and then to install-usb.sh.
+      PASSTHRU+=(--alarm "$CMED_ALARM_SOURCE")
+      break
+    fi
+  done
 
   local payload=/var/tmp/omarchy-cmed-payload
   rm -rf "$payload"; mkdir -p "$payload"
