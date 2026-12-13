@@ -171,6 +171,10 @@ cleanup() {
   fi
   rmdir "$MNT" 2>/dev/null || true
   [[ -z "$KERNEL_TMP_DIR" ]] || rm -rf "$KERNEL_TMP_DIR"
+  # Before the failure text, so the numbers are never buried by a stack of
+  # warnings. A run that stopped after 3 hours and one that stopped after four
+  # minutes look identical on screen without this.
+  print_timing
   if (( rc != 0 && RESUMABLE )); then
     cat >&2 <<EOF
 
@@ -185,6 +189,72 @@ trap cleanup EXIT
 trap 'echo "[-] Error on line $LINENO (exit $?): $BASH_COMMAND" >&2' ERR
 
 die() { echo "[-] $*" >&2; exit 1; }
+
+# Which step took how long.
+#
+# Eighteen rounds of "the install is too slow" and this installer has never once
+# said where the time went. Every answer so far was inference - a count of
+# packages, a guess at a link speed - and inference is how a wrong fix survives
+# four runs.
+#
+# The user is the one who can end this: they are sitting in front of the machine
+# while it works. But only if the screen tells them what to read off it. So each
+# step is timed and the total is printed with its breakdown, at the end, where
+# it is the last thing on the terminal.
+#
+# It goes in the log too ($LOG survives a reboot), so a photo is not even
+# required: the numbers are on disk.
+#
+# What each line means, and what it does NOT mean:
+#  - "download"  is the network. Nothing this installer does can make it faster,
+#                except not downloading twice.
+#  - "extract"   is the stick and the port. 4.5 GiB and ~30 000 files: a USB 2
+#                port is hours, USB 3 tens of minutes, and that is physics.
+#  - "packages"  is network + the stick + pacman's loops. THIS is the one the
+#                installer can still act on, and the only one worth optimising.
+#  - "modules"   is copying ChromeOS firmware and kernel modules onto USB.
+# Reading them apart is the entire point: "still slow" cannot be fixed until it
+# is known which of these four is the slow one.
+STEP_T0=""
+STEP_NAME=""
+STEP_TIMES=()
+STEP_TOTAL_START="$(date +%s)"
+step_start() {
+  STEP_NAME="$1"
+  STEP_T0="$(date +%s)"
+  echo "== [time] $1: starting..."
+}
+step_end() {
+  [[ -n "${STEP_T0:-}" ]] || return 0
+  local now d
+  now="$(date +%s)"; d=$(( now - STEP_T0 ))
+  STEP_TIMES+=("$STEP_NAME=$d")
+  printf '   [time] %s: %s\n' "$STEP_NAME" "$(fmt_duration "$d")"
+  STEP_T0=""
+}
+fmt_duration() {
+  local s="$1"
+  if (( s < 60 )); then printf '%ds' "$s"
+  elif (( s < 3600 )); then printf '%dm%02ds' $(( s / 60 )) $(( s % 60 ))
+  else printf '%dh%02dm' $(( s / 3600 )) $(( (s % 3600) / 60 )); fi
+}
+# Always printed, including on the failure path: "it failed after 3 hours" and
+# "it failed after 4 minutes" are completely different problems.
+print_timing() {
+  local kv total
+  (( ${#STEP_TIMES[@]} )) || return 0
+  total=$(( $(date +%s) - STEP_TOTAL_START ))
+  {
+    echo
+    echo "== Time spent (this run):"
+    for kv in "${STEP_TIMES[@]}"; do
+      printf '   %-10s %s\n' "${kv%%=*}" "$(fmt_duration "${kv#*=}")"
+    done
+    printf '   %-10s %s\n' "TOTAL" "$(fmt_duration "$total")"
+    echo "   (download = network; extract = stick and port; packages = network + stick;"
+    echo "    modules = ChromeOS firmware copied to USB)"
+  } | tee -a "$LOG" 2>/dev/null || true
+}
 CURL_OPTS=(--fail --location --show-error --connect-timeout 20 --retry 3 --retry-delay 3 --speed-time 45 --speed-limit 2000)
 REDIR=()
 redir_for() { REDIR=(); [[ "$1" == https://* ]] && REDIR=(--proto-redir =https); return 0; }
@@ -381,6 +451,7 @@ get_rootfs() {
     [[ -f "$ALARM_SOURCE" ]] || die "Arch Linux ARM archive not found: $ALARM_SOURCE"
     ARCHIVE="$ALARM_SOURCE"
     ROOTFS_READY=1
+    STEP_TIMES+=("download=0")
     return 0
   fi
   ARCHIVE="$DL_DIR/$ROOTFS_NAME"
@@ -439,6 +510,7 @@ get_rootfs() {
     mirrors=("$saved_url" "${mirrors[@]}")
   fi
   echo "== Getting the rootfs (an interrupted download continues where it stopped; https mirrors first, then http)..."
+  step_start download
   for u in "${mirrors[@]}"; do
     [[ "$tried" != *" $u "* ]] || continue
     tried+="$u "
@@ -478,6 +550,7 @@ get_rootfs() {
     state_set ROOTFS_MD5 "$want"
     ARCHIVE_URL="$u"
     ROOTFS_READY=1
+    step_end
     echo "== Rootfs downloaded from $u"
     return 0
   done
@@ -936,6 +1009,7 @@ else
   avail_kb="$(df -Pk "$MNT" | awk 'NR==2 {print $4}')"
   (( avail_kb >= 3 * 1048576 )) || die "Only $((avail_kb / 1024)) MiB free on the new root filesystem (need 3 GiB). Unplug and replug the stick, then run the installer again."
   usb_port_note
+  step_start extract
   echo "== Extracting the Arch Linux ARM rootfs..."
   # This is the longest step of the whole install and it used to print exactly
   # one line, then nothing for what can be hours: 4.5 GiB and thirty thousand
@@ -1000,6 +1074,7 @@ else
   mkdir -p "$STICK_MARK_DIR"
   date -u +%FT%TZ > "$STICK_MARK"
   sync
+  step_end
   mark_done extract
 fi
 ROOT_PARTUUID="$(blkid -s PARTUUID -o value "$part2")"
@@ -1057,11 +1132,13 @@ mkdir -p "$MNT/var/log/journal"
 if [[ "$(state_get MODULES_KVER)" == "$KVER" ]]; then
   echo "== [resume] ChromeOS kernel modules ($KVER) and firmware already copied."
 else
+  step_start modules
   echo "== Copying ChromeOS kernel modules ($KVER) and firmware..."
   mkdir -p "$MNT/usr/lib/modules" "$MNT/usr/lib/firmware/updates"
   cp -a "/lib/modules/$KVER" "$MNT/usr/lib/modules/"
   cp -a /lib/firmware/. "$MNT/usr/lib/firmware/updates/"
   sync
+  step_end
   state_set MODULES_KVER "$KVER"
 fi
 
@@ -1109,6 +1186,7 @@ if [[ "${ALLOW_NO_PKGS:-0}" == 1 ]]; then
 elif step_done packages && [[ -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/sudo" ]]; then
   echo "== [resume] Packages already installed on the stick."
 else
+  step_start packages
   echo "== Installing the terminal (cage, foot, seatd), Wi-Fi tools and sudo in the new rootfs (isolated chroot, needs network)..."
   sync
   mask_hooks
@@ -1167,6 +1245,7 @@ else
   ln -sfn /run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
   restore_sysctl
   throttle_writeback
+  step_end
   if (( PKG_OK )); then mark_done packages; fi
 fi
 
@@ -1333,6 +1412,9 @@ elif (( DESKTOP )) && [[ -f "$MNT/var/lib/tarkin/firstboot.pending" ]]; then
 else
   FIRSTBOOT_TEXT="    Optional GPU desktop (Wi-Fi first): tarkin-desktop"
 fi
+# The breakdown, last thing before the banner: the terminal the user is looking
+# at when the run ends is the one place these numbers will actually be read.
+print_timing
 cat <<EOF
 ==========================================================
 [+] USB written: $DEV   (boot-arch-linux-on-CM1406 v$TARKIN_VERSION)

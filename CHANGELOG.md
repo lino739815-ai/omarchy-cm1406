@@ -4,6 +4,29 @@ Les versions suivent le dépôt (`VERSION`), pas Omarchy ni l'installeur de base
 `versions.env` dit quel Omarchy et quel `boot-arch-linux-on-CM1406` chaque
 version de l'overlay cible.
 
+## Non publié — l'installeur dit enfin où passe le temps
+
+Question posée dix-huit fois : « ça prend toujours beaucoup trop de temps ».
+Réponse possible depuis le début : aucune. L'installeur ne chronométrait **rien**
+— chaque réponse était une déduction sur un nombre de paquets ou une vitesse de
+lien supposée, et c'est ainsi qu'un correctif faux survit quatre exécutions.
+
+- **Quatre étapes sont chronométrées** (`download`, `extract`, `packages`,
+  `modules`) et le total s'affiche à la fin, **y compris quand l'installation
+  échoue**, avant le message d'erreur. Les nombres vont aussi dans le journal.
+- **Le repli paquet-par-paquet est devenu une dichotomie.** Quand la transaction
+  unique échoue, l'ancienne forme lançait jusqu'à 362 processus — un `pacman -S`
+  et un `pacman -Qq` par paquet — et **chacun ouvre la base de paquets, qui est
+  sur la clé USB** : petits accès aléatoires sur le périphérique le plus lent du
+  système, strictement séquentiels. Mesuré sur le pire cas (20 paquets cassés sur
+  181) : **47 appels au lieu de 362**. Sur une liste saine, 1 au lieu de 362.
+- **`catchup` et `install` sont chronométrés séparément** : rattraper la racine et
+  installer les 181 paquets n'ont pas le même remède.
+
+Ce que cela ne change pas, et qui est dit franchement : la racine publiée est
+**figée au 16 novembre** (791 Mio), donc chaque installation paie des semaines de
+mises à jour. L'extraction, elle, reste limitée par le port USB.
+
 ## Non publié — l'installeur de référence entre dans le dépôt
 
 Ce qui a changé, et pourquoi : la version précédente **enveloppait**
