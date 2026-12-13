@@ -12,7 +12,7 @@ OMARCHY_CMED_REPO_VERSION="$(cat "$(dirname "${BASH_SOURCE[0]}")/../VERSION" 2>/
 # the payload actually asks pacman for can never disagree.
 CMED_PAYLOAD="${CMED_PAYLOAD:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/vendor/boot-arch-linux-on-CM1406/omarchy}"
 CMED_OMARCHY_VERSION="$(tr -d "[:space:]" <"$CMED_PAYLOAD/OMARCHY_VERSION" 2>/dev/null || true)"
-CMED_OMARCHY_VERSION="${CMED_OMARCHY_VERSION:-4.6.0}"
+CMED_OMARCHY_VERSION="${CMED_OMARCHY_VERSION:-4.6.1}"
 CMED_OMARCHY_CHANNEL="$(tr -d "[:space:]" <"$CMED_PAYLOAD/OMARCHY_CHANNEL" 2>/dev/null || true)"
 CMED_OMARCHY_CHANNEL="${CMED_OMARCHY_CHANNEL:-stable}"
 
@@ -85,9 +85,31 @@ CMED_CMDLINE='console= loglevel=7 init=/sbin/init root=PARTUUID=%U/PARTNROFF=1 r
 # devkeys paths on ChromeOS (same as the CM1406 installer).
 CMED_DEVKEYS_DIR="/usr/share/vboot/devkeys"
 
+# Which commands are REQUIRED depends on what is about to be done.
+#
+# cgpt, futility, rootdev, unshare, chroot, bsdtar, curl, awk, od, blkid,
+# findmnt and blockdev are needed by the code in this repository that runs on
+# every path: USB selection and identity, rootfs handling, the chroot session.
+#
+# `crossystem` is NOT. It is a ChromeOS firmware query, and the only thing that
+# uses it is install/overlay/steps/05-kernel.sh, which already guards it with
+# `command -v` and warns when it is missing - the firmware flags it reads are a
+# nice-to-have reported at the end, not a prerequisite for writing a stick.
+#
+# Requiring it here meant the OVERLAY, which installs packages onto a stick that
+# already exists and never touches firmware flags, refused to start on a machine
+# where crossystem was not on PATH. That is a hard stop for no reason.
+#
+# For the full stick build the firmware flags DO matter, so crossystem is
+# required there - and only there. The caller says so.
 cmed_check_chromeos() {
   local c
-  for c in cgpt futility rootdev crossystem unshare chroot bsdtar curl awk od blkid findmnt blockdev; do
+  local -a required=(cgpt futility rootdev unshare chroot bsdtar curl awk od blkid findmnt blockdev)
+  # Pass --needs-crossystem when the firmware flags will actually be written.
+  local needs_crossystem=0
+  [[ "${1:-}" == "--needs-crossystem" ]] && needs_crossystem=1
+  (( needs_crossystem )) && required+=(crossystem)
+  for c in "${required[@]}"; do
     command -v "$c" >/dev/null 2>&1 || cmed_die "Required ChromeOS command is missing: $c. Run this from ChromeOS developer mode (VT2, user chronos, sudo)."
   done
   [[ -f "$CMED_DEVKEYS_DIR/kernel.keyblock" && -f "$CMED_DEVKEYS_DIR/kernel_data_key.vbprivk" ]] ||

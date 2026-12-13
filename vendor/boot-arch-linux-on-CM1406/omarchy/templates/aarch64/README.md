@@ -2,7 +2,7 @@
 
 `pacman-{stable,rc,edge}.conf` and `mirrorlist-{stable,rc,edge}` are verbatim
 copies of Omarchy's `default/pacman/aarch64/` files at the tag pinned in
-`versions.env` (`CMED_OMARCHY_SOURCE`, currently Omarchy v4.6.0).
+`versions.env` (`CMED_OMARCHY_SOURCE`, currently Omarchy v4.6.1).
 
 All three channels are here because the channel is a setting, not a constant:
 the overlay takes `stable` unless `CMED_OMARCHY_CHANNEL=rc|edge` is set, which

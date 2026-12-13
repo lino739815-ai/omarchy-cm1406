@@ -66,6 +66,28 @@ if ((CMED_DRY_RUN)); then
   exit 0
 fi
 
+# -Sy, deliberately - and the reason is written down, not assumed.
+#
+# Refreshing the databases without upgrading the system is a partial upgrade,
+# and Arch Linux does not support partial upgrades in general. Here it is
+# bounded and safe, for a reason the rest of this repo measures: this step
+# installs a *keyring*, not a library chain. A keyring is data - it has no
+# shared-object dependencies on the base system - so a newer keyring against an
+# older rootfs cannot produce a binary that links a library that is not there.
+#
+# The packages that WOULD be exposed to that risk are not installed from this
+# step at all. Before the 181 Omarchy packages go on, vendor/.../install-omarchy.sh
+# does the full upgrade at line 412 ("Updating the rootfs (pacman -Syu) - this is
+# what makes hyprland installable", then `pacman -Syu --needed` at 423). So the
+# exposure window is bounded: step 02 touches the keyring, and the base is fully
+# upgraded before anything links against it.
+#
+# That full upgrade is also why the USB build (install-usb.sh) deliberately does
+# NOT upgrade - see README, "Le pacman -Syu de l'upstream a ete retire du chemin
+# normal". Two different targets, two different answers, and both are argued.
+#
+# Do not "simplify" this to -Syu: step 02 would then upgrade every base package
+# before step 03 has even checked whether the stick can hold the result.
 cmed_info "Syncing the new repositories (pacman -Sy)"
 "${run[@]}" pacman -Sy --noconfirm --noprogressbar ||
   cmed_die "pacman -Sy failed in the target. Check the network (curl https://pkgs.omarchy.org/aarch64/omarchy.db) and retry with --resume."

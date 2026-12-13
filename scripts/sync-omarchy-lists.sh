@@ -2,7 +2,7 @@
 # Refresh install/lists/ from an Omarchy checkout, then print the sha256 values
 # for versions.env. Maintainer tool: run it when bumping CMED_OMARCHY_VERSION.
 #
-#   git clone --depth 1 --branch v4.6.0 https://github.com/omacom/omarchy.git /tmp/omarchy
+#   git clone --depth 1 --branch v4.6.1 https://github.com/omacom/omarchy.git /tmp/omarchy
 #   bash scripts/sync-omarchy-lists.sh /tmp/omarchy
 #
 # The lists are snapshots on purpose: the overlay must install the package set
@@ -16,7 +16,7 @@ SRC="${1:?usage: sync-omarchy-lists.sh <omarchy-checkout>}"
 [[ -f "$SRC/install/omarchy-base.packages" ]] || { echo "[-] $SRC does not look like an omarchy checkout" >&2; exit 1; }
 
 # Refuse to snapshot a working tree that is not the release being pinned: a
-# HEAD clone made the 4.6 lists disagree with the v4.6.0 tag by four packages,
+# HEAD clone made the 4.6 lists disagree with the v4.6.x tag by four packages,
 # and the overlay then installed packages the tag does not ship.
 . "$ROOT/versions.env"
 want="v${CMED_OMARCHY_VERSION:-}"

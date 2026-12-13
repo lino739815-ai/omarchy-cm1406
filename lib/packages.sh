@@ -88,21 +88,53 @@ cmed_omarchy_aarch64_list() {
 # does not carry are dropped, with a note. Missing from the *database* is the
 # only safe test: an installed-but-unknown package must still be upgradable.
 # cmed_package_availability ROOT LISTS... > AVAILABLE
+# Which of these packages can this architecture actually get?
+#
+# One pacman call for the whole list, not one per package.
+#
+# The loop this replaces ran `chroot $root pacman -Sddp <one package>` per name -
+# and each of those starts a chroot and opens the package database that lives on
+# the USB stick. For the 181-package set that is 181 chroots, sequentially, on
+# the slowest device in the system. `pacman -Sddp` takes several targets at once
+# and prints the ones it can resolve, so the same answer costs ONE call.
+#
+# A single unresolvable name makes that call fail, so the answer is read
+# differently: the ones that resolved are printed, and the rest are reported by
+# set difference - which needs no second pacman run either.
 cmed_filter_available() {
   local root="$1" run list pkg
   shift
   cmed_target_run "$root"
+  local tmp_all tmp_ok
+  tmp_all="$(mktemp)"; tmp_ok="$(mktemp)"
   {
     for list in "$@"; do
       cmed_package_list "$list"
     done
-  } | sort -u | while IFS= read -r pkg; do
-    if "${run[@]}" pacman -Sddp --print-format '%n' "$pkg" >/dev/null 2>&1; then
+  } | sort -u >"$tmp_all"
+  # Output is "repo/name" or just "name" depending on the repo; keep the last field.
+  "${run[@]}" pacman -Sddp --print-format '%n' $(cat "$tmp_all") 2>/dev/null \
+    | awk -F/ '{print $NF}' | sed '/^$/d' | sort -u >"$tmp_ok"
+  # If pacman refused the whole call (a name it cannot resolve), fall back to
+  # asking one at a time - but only then, so the common case stays one call.
+  if [[ ! -s "$tmp_ok" ]]; then
+    cmed_warn "the bulk availability check returned nothing; asking package by package" >&2
+    while IFS= read -r pkg; do
+      if "${run[@]}" pacman -Sddp --print-format '%n' "$pkg" >/dev/null 2>&1; then
+        printf '%s\n' "$pkg" >>"$tmp_ok"
+      fi
+    done <"$tmp_all"
+    sort -u "$tmp_ok" -o "$tmp_ok"
+  fi
+  while IFS= read -r pkg; do
+    [[ -n "$pkg" ]] || continue
+    if grep -qxF -- "$pkg" "$tmp_ok"; then
       printf '%s\n' "$pkg"
     else
       cmed_warn "not available for this architecture or not packaged: $pkg" >&2
     fi
-  done
+  done <"$tmp_all"
+  rm -f "$tmp_all" "$tmp_ok"
 }
 
 # Heavier parts of Omarchy's list. On a USB stick they cost hours and a lot of
@@ -153,9 +185,42 @@ cmed_is_kept() {
 # cmed_plan_packages ROOT 'available-file' 'keep-file' > install-list
 # Applies: drop explicit skips, drop the kernel/firmware keep list, and drop
 # everything the target already has unless --force-packages was asked for.
+# Decide, for each package in the list, whether it is installed, skipped or
+# wanted - one line per package, PREFIXED:
+#
+#     %package     to install
+#     skip:package deliberately not installed now
+#     have:package already present
+#
+# The prefixes are the whole contract, and this function is the only place that
+# writes them. It used to also strip the % on the way out:
+#
+#     ... | tee "$PLAN_FILE" | sed -n 's/^%//p'
+#
+# which meant the caller received bare package names with no prefix at all, so
+# `sed -n 's/^%//p'` in 03-packages.sh matched nothing and the install list came
+# out EMPTY. The step then announced "0 packages to install" and skipped the
+# transaction entirely, without failing - the worst possible shape for this bug:
+# the overlay reported success and a stick with a compositor but none of
+# Omarchy's package set looked finished.
+#
+# Only stdout was ever meant to be filtered; the tee'd file must carry the
+# prefixes.
 cmed_plan_packages() {
-  local root="$1" available="$2" force="$3" run pkg
+  local root="$1" available="$2" force="$3" run pkg installed
   cmed_target_run "$root"
+  # What is installed, asked ONCE.
+  #
+  # This used to be `pacman -Qq -- <one package>` inside the loop, which is a
+  # chroot per package - 181 of them for the Omarchy set, each opening the
+  # package database on the USB stick. `pacman -Qq` with no target lists every
+  # installed package; one call gives the same answer for the whole list.
+  installed="$(mktemp)"
+  # An empty package database is a legitimate answer (nothing installed yet), so
+  # a failure here must not abort the plan: leave the file empty and treat
+  # everything as missing, which is what the old per-package check did.
+  "${run[@]}" pacman -Qq >"$installed" 2>/dev/null || : >"$installed"
+  sort -u "$installed" -o "$installed"
   while IFS= read -r pkg; do
     [[ -n "$pkg" ]] || continue
     if cmed_is_kept "$pkg"; then
@@ -166,12 +231,16 @@ cmed_plan_packages() {
       printf '%s\n' "skip:$pkg"
       continue
     fi
-    if "${run[@]}" pacman -Qq -- "$pkg" >/dev/null 2>&1 && [[ "$force" != 1 ]]; then
+    if [[ "$force" != 1 ]] && grep -qxF -- "$pkg" "$installed"; then
       printf '%s\n' "have:$pkg"
       continue
     fi
-    printf '%s\n' "%%$pkg"
-  done <"$available" | tee "${CMED_PLAN_FILE:-/dev/null}" | sed -n 's/^%//p'
+    # Single %: with a %s format, `%%` would print two literal percent signs -
+    # and the caller's `sed 's/^%//p'` would then emit "%package", a name pacman
+    # cannot find.
+    printf '%%%s\n' "$pkg"
+  done <"$available" | tee "${CMED_PLAN_FILE:-/dev/null}"
+  rm -f "$installed"
 }
 
 # Install a list of packages in one transaction, with a per-package retry when
@@ -200,7 +269,17 @@ cmed_pacman_install() {
     : >"$logfile"
   fi
   if ! "${run[@]}" pacman -S --needed --noconfirm --noprogressbar "${pkgs[@]}" >"$logfile" 2>&1; then
-    rc=1
+    # `rc` is NOT set here on purpose.
+    #
+    # It used to be, and the function ended with `return "$rc"` - so a bulk
+    # transaction that failed, followed by a per-package retry that installed
+    # every single package, still returned 1. Step 03 then died with "Some
+    # packages failed" on a stick where nothing had failed: a false failure,
+    # after the work was done, on the slowest step there is.
+    #
+    # The bulk failure is a fact about the strategy, not about the outcome. The
+    # outcome is `failed` - packages that failed even on their own - and that is
+    # what decides the return below.
     cmed_warn "Bulk install failed; retrying package by package (this takes longer)."
     : >"$logfile"
     for pkg in "${pkgs[@]}"; do
@@ -215,7 +294,10 @@ cmed_pacman_install() {
     cmed_warn "Details: $logfile. Rerun the overlay to retry just them."
     return 1
   fi
-  return "$rc"
+  if ((rc)); then
+    cmed_info "The bulk transaction failed but every package installed on its own."
+  fi
+  return 0
 }
 
 # Hold the boot path back from pacman.

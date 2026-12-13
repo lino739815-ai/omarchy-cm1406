@@ -1998,5 +1998,215 @@ class OmarchySet(unittest.TestCase):
         self.assertTrue(set(x86).isdisjoint(names), "x86_64-only package in the aarch64 set")
 
 
+class Round32Audit(unittest.TestCase):
+    """The fixes from the comparative audit against codebutnoterd v1.70.
+
+    Each test names the defect it prevents from coming back, because every one
+    of them failed silently: a skipped package transaction, a stick that
+    inherited another stick's state, a backup that was never taken.
+    """
+
+    def bash(self, script, timeout=60):
+        out = subprocess.run(["bash", "-c", script], capture_output=True,
+                             text=True, cwd=str(REPO), timeout=timeout)
+        return out
+
+    def test_crossystem_is_optional_because_the_overlay_never_needs_it(self):
+        """crossystem was in the obligatory list, so a stick without it was
+        refused by run-overlay.sh - which never calls crossystem: 05-kernel.sh
+        guards it itself. Only the USB build needs it."""
+        common = (REPO / "lib/common.sh").read_text()
+        # The baseline must not contain crossystem.
+        baseline = common[common.index("required=("):]
+        baseline = baseline[:baseline.index(")")]
+        self.assertNotIn("crossystem", baseline,
+                         "crossystem is back in the obligatory list")
+        # But the opt-in must exist and the USB build must use it.
+        self.assertIn("--needs-crossystem", common)
+        self.assertIn("--needs-crossystem", (REPO / "install.sh").read_text())
+
+    def test_the_package_plan_keeps_its_prefixes(self):
+        """cmed_plan_packages writes %pkg / have:pkg / skip:pkg to a file that
+        the caller re-parses. A `sed` at the end of the function stripped the
+        % before the tee, so the caller's `sed 's/^%//p'` found nothing and the
+        install list was EMPTY - and 03-packages.sh guards the transaction with
+        `if [[ -s ... ]]`, so the whole install was skipped and reported OK."""
+        out = self.bash("""
+set -u
+cmed_warn(){ :; }
+cmed_is_kept(){ false; }
+cmed_is_skipped(){ [[ "$1" == "skipped-one" ]]; }
+cmed_target_run(){ run=(fake); }
+fake(){ shift; [[ "$1" == "-Qq" ]] && printf 'installed-one\n'; }
+eval "$(sed -n '/^cmed_plan_packages()/,/^}/p' lib/packages.sh)"
+printf 'installed-one\nmissing-one\nskipped-one\n' > /tmp/cmed-plan-in.$$
+cmed_plan_packages /nonexistent /tmp/cmed-plan-in.$$ 0 > /tmp/cmed-plan-out.$$
+rc=$?
+echo "---OUT---"
+cat /tmp/cmed-plan-out.$$
+rm -f /tmp/cmed-plan-in.$$ /tmp/cmed-plan-out.$$
+exit $rc
+""")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stdout.split("---OUT---")[1].split()
+        self.assertIn("%missing-one", lines, "the install list lost its % prefix")
+        self.assertIn("have:installed-one", lines)
+        self.assertIn("skip:skipped-one", lines)
+        # And the caller's extraction must actually yield the bare name.
+        self.assertEqual([l[1:] for l in lines if l.startswith("%")], ["missing-one"])
+
+    def test_choosing_a_stick_lists_the_candidates_and_refuses_to_guess(self):
+        """The first `for d in ...; do ... break; done` took whatever /dev/sda
+        happened to be. With two sticks the user had no way to know which one
+        was about to become the installer."""
+        installer = (REPO / "install.sh").read_text()
+        self.assertIn("cmed_select_boot_stick", installer,
+                      "there is no explicit stick selection in install.sh")
+        stick = (REPO / "lib/stick.sh").read_text()
+        # It must show identity (size, root PARTUUID), not just a device name.
+        self.assertIn("cmed_describe_stick", stick)
+        describe = stick[stick.index("cmed_describe_stick"):]
+        describe = describe[:describe.index("\n}")]
+        self.assertIn("PARTUUID", describe,
+                      "the description shown to the user has no PARTUUID in it")
+
+    def test_the_state_belongs_to_a_stick_not_to_a_device_name(self):
+        """`state-$(basename)` meant /dev/sda: a second stick inherited the
+        first one's STEP_*=done and skipped steps it had never run."""
+        src = (REPO / "lib/state.sh").read_text()
+        # The file name must be derived from the root PARTUUID when there is one
+        # (the name is built as state-<uuid-...>, so look for the uuid branch).
+        fn = src[src.index("cmed_state_file()"):]
+        fn = fn[:fn.index("\n}")]
+        self.assertIn("uuid-", fn,
+                      "the state file is still keyed on the device name alone")
+        self.assertIn("blkid -s PARTUUID", fn)
+        # And it must be verified before any step reads it.
+        self.assertIn("cmed_state_verify_target \"$dev\"", src,
+                      "state_init does not verify the stick it describes")
+
+    def test_a_stick_whose_partuuid_changed_loses_its_step_state(self):
+        """The PARTUUID was written by 00-preflight and never read, so state
+        reuse was never actually checked."""
+        out = self.bash("""
+set -u
+. lib/common.sh
+. lib/state.sh
+D=/tmp/cmed-verify-test.$$; mkdir -p "$D"
+CMED_STATE_FILE="$D/state"
+# A state file claiming a different stick.
+printf 'STICK_PARTUUID=OLD-UUID\nSTEP_00-preflight=done\nSTEP_01-rootfs=done\nSTEP_03-packages=done\n' > "$CMED_STATE_FILE"
+# This device resolves to a root PARTUUID that is not the saved one.
+cmed_root_part(){ echo /dev/fake-root; }
+blkid(){ echo NEW-UUID; }
+cmed_state_verify_target /dev/fake-disk
+echo "---AFTER---"
+cat "$CMED_STATE_FILE"
+rm -rf "$D"
+""")
+        after = out.stdout.split("---AFTER---")[1]
+        self.assertNotIn("=done", after,
+                         "a different stick kept the previous stick's done steps")
+        # The old identity must be gone too: 00-preflight writes the new one
+        # when the run reaches it, and a stale UUID here would make the next
+        # run reset a stick that is already in progress.
+        self.assertNotIn("OLD-UUID", after,
+                         "the previous stick's identity was kept")
+
+    def test_a_bulk_pacman_failure_that_the_retry_survived_is_not_a_failure(self):
+        """cmed_pacman_install set rc=1 on the bulk failure and returned it even
+        when every per-package retry had installed, so a successful step was
+        reported as failed (and vice versa downstream)."""
+        src = (REPO / "lib/packages.sh").read_text()
+        fn = src[src.index("cmed_pacman_install()"):]
+        fn = fn[:fn.index("\n}")]
+        # The return must be decided on `failed`, not on the first attempt.
+        self.assertIn("return 0", fn,
+                      "a fully-retried install still reports the bulk failure")
+        tail = fn[fn.rindex("return"):][:40]
+        self.assertNotIn('return "$rc"', fn[fn.rindex("return") - 200:] if 'return "$rc"' in fn else "",
+                         "the initial transaction result is still the return value")
+
+    def test_availability_is_one_pacman_call_not_one_per_package(self):
+        """cmed_filter_available ran a chroot + pacman -Sddp per package: 181 of
+        them for the Omarchy set, each opening the database on the stick."""
+        src = (REPO / "lib/packages.sh").read_text()
+        fn = src[src.index("cmed_filter_available()"):]
+        fn = fn[:fn.index("\n}")]
+        self.assertEqual(fn.count("pacman -Sddp"), 2,
+                         "expected one bulk call and one per-package fallback")
+        self.assertIn("--print-format", fn)
+
+    def test_the_plan_asks_pacman_once_for_the_installed_set(self):
+        """cmed_plan_packages used to run `pacman -Qq -- <pkg>` inside the loop."""
+        src = (REPO / "lib/packages.sh").read_text()
+        fn = src[src.index("cmed_plan_packages()"):]
+        fn = fn[:fn.index("\n}")]
+        self.assertIn("pacman -Qq", fn)
+        self.assertNotIn('pacman -Qq -- "$pkg"', fn,
+                         "the per-package installed check is back")
+
+    def test_replaying_skel_backs_up_every_file_it_replaces(self):
+        """04-skel.sh backed up .config only, then `cp -a`'d the whole of
+        /etc/skel over the home directory: .bashrc, .profile, .local were
+        replaced with no copy kept."""
+        src = (REPO / "install/overlay/steps/04-skel.sh").read_text()
+        self.assertIn("before-omarchy-cmed", src)
+        # The backup must be driven by the skel entries, not hardcoded to .config.
+        backup_block = src[src.index("backup="):src.index("Your previous dotfiles")]
+        self.assertIn("find . -mindepth 1 -maxdepth 1", backup_block,
+                      "the backup is still limited to a hardcoded list")
+
+    def test_gids_are_fixed_and_never_collide(self):
+        """`printf '%s:x:986%s:' "$g" "$RANDOM"` produced a random GID: two
+        groups could collide in one run, and a GID that differs from the
+        packaged one means a session that cannot open the GPU."""
+        vendor = (REPO / "vendor/boot-arch-linux-on-CM1406/omarchy/20-session.sh").read_text()
+        # The comment explaining the old bug mentions $RANDOM; only an actual
+        # usage in code counts.
+        code = "\n".join(l for l in vendor.splitlines()
+                         if not l.lstrip().startswith("#"))
+        self.assertNotIn("$RANDOM", code,
+                         "a group is created with a random GID again")
+        self.assertIn("cmed_ensure_group", vendor,
+                      "the fixed/GID-collision-check helper is gone")
+        # The collision check must exist: scan the ids already in use.
+        self.assertIn("$3 == id", vendor,
+                      "nothing checks whether the chosen GID is already taken")
+
+    def test_the_overlay_syncs_the_database_before_a_bounded_install(self):
+        """02-pacman.sh does `-Sy` and then a keyring. The full upgrade happens
+        later, in install-omarchy.sh, before the 181 packages."""
+        step = (REPO / "install/overlay/steps/02-pacman.sh").read_text()
+        self.assertIn("pacman -Sy --noconfirm", step)
+        # The argument for -Sy must be written where the next reader will look.
+        self.assertIn("partial upgrade", step)
+
+    def test_origine_md_admits_which_files_were_adapted(self):
+        """Presenting the directory as a strict copy is false: install-usb.sh
+        and install-hyprland.sh were adapted, and that is what the audit asks
+        to be documented."""
+        doc = (REPO / "vendor/boot-arch-linux-on-CM1406/ORIGINE.md").read_text()
+        self.assertIn("install-usb.sh", doc)
+        self.assertIn("install-hyprland.sh", doc)
+        self.assertNotIn("Rien de ce code n'est réécrit ici", doc,
+                         "the document still claims strict identity")
+        # The measured claim: exactly two files differ from upstream main.
+        self.assertIn("main", doc)
+
+    def test_the_pinned_omarchy_version_is_consistent_everywhere(self):
+        """versions.env, lib/common.sh's fallback, the lists' commit marker and
+        the vendored payload must all name the same Omarchy release."""
+        version = re.search(r'CMED_OMARCHY_VERSION="([^"]+)"',
+                            (REPO / "versions.env").read_text()).group(1)
+        self.assertIn(version, (REPO / "lib/common.sh").read_text(),
+                      "lib/common.sh falls back to a different Omarchy version")
+        commit = (REPO / "install/lists/OMARCHY_COMMIT").read_text().split()
+        self.assertEqual(commit[0], "v" + version)
+        vendor_commit = (REPO / "vendor/boot-arch-linux-on-CM1406/omarchy/lists/OMARCHY_COMMIT").read_text().split()
+        self.assertEqual(vendor_commit, commit,
+                         "the vendored payload was not re-synced with the new lists")
+
+
 if __name__ == "__main__":
     unittest.main()

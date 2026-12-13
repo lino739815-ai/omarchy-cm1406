@@ -109,7 +109,7 @@ EOF
 
   # seatd hands the seat to a client whose user is in the "seat" group (or
   # root). The base installer does add its user to that group, but nothing in
-  # Omarchy 4.6.0 does (its setup grants no group at all), and this overlay
+  # Omarchy 4.6 does (its setup grants no group at all), and this overlay
   # keeps whatever account the stick has. A stick whose account was recreated,
   # or a user added later, would come up with no seat: Hyprland starts and dies
   # with "could not open seat", which looks exactly like a broken GPU. Verify
@@ -150,6 +150,48 @@ EOF
       cmed_die "Could not add $U to the seat group in $MNT/etc/group; the session would never get a seat."
     fi
   fi
+
+  # The other groups the session needs, created at FIXED ids if they are
+  # missing, and never at an id already taken.
+  #
+  # The payload's 20-session.sh does this too; this is the same work for the
+  # other route (a stick built before this version, migrated by the overlay).
+  # Without it the overlay route produced a session that could start but not
+  # use the GPU (video/render), the touchpad (input) or the sound card (audio) -
+  # and a GID is not a preference: it has to match the one the packages were
+  # built around, which is why these are the standard Arch ids and not RANDOM.
+  cmed_mnt_group_exists() {
+    awk -F: -v n="$1" '$1 == n {found=1} END {exit !found}' "$MNT/etc/group" 2>/dev/null
+  }
+  cmed_mnt_group_gid_taken() {
+    awk -F: -v id="$1" '$3 == id {found=1} END {exit !found}' "$MNT/etc/group" 2>/dev/null
+  }
+  cmed_mnt_ensure_group() {
+    local g="$1" want="$2" n
+    cmed_mnt_group_exists "$g" && return 0
+    n="$want"
+    while cmed_mnt_group_gid_taken "$n"; do n=$((n + 1)); done
+    printf '%s:x:%s:\n' "$g" "$n" >>"$MNT/etc/group"
+    cmed_info "Created the $g group (gid $n)."
+  }
+  cmed_mnt_ensure_group video 986
+  cmed_mnt_ensure_group render 985
+  cmed_mnt_ensure_group input 984
+  cmed_mnt_ensure_group audio 983
+  cmed_mnt_ensure_group wheel 998
+  # And put $U in each of them.
+  for g in video input render audio wheel; do
+    gid="$(awk -F: -v n="$g" '$1 == n {print $3}' "$MNT/etc/group" 2>/dev/null || true)"
+    [[ -n "$gid" ]] || { cmed_warn "Could not create the $g group."; continue; }
+    if ! awk -F: -v g="$gid" -v u="$U" '
+        $3 == g { n = split($4, a, ","); for (i = 1; i <= n; i++) if (a[i] == u) found = 1 }
+        END { exit !found }' "$MNT/etc/group" 2>/dev/null; then
+      awk -F: -v g="$gid" -v u="$U" 'BEGIN{FS=OFS=":"}
+        $3 == g { if ($4 == "") $4 = u; else if ("," $4 "," !~ "," u ",") $4 = $4 "," u } {print}' \
+        "$MNT/etc/group" >"$MNT/etc/group.cmed" && mv "$MNT/etc/group.cmed" "$MNT/etc/group"
+    fi
+  done
+  chmod 644 "$MNT/etc/group"
 
   # PAMName=omarchy-login is a service file Omarchy ships; a stick that somehow
   # lacks it would start the session and fail to authenticate it, which looks
