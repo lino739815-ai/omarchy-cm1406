@@ -4,6 +4,28 @@ Les versions suivent le dépôt (`VERSION`), pas Omarchy ni l'installeur de base
 `versions.env` dit quel Omarchy et quel `boot-arch-linux-on-CM1406` chaque
 version de l'overlay cible.
 
+## v0.1.0
+
+Première version publiable. Le tag `v0.1.0` est poussé sur GitHub.
+
+Pas d'archive binaire jointe à la release : la page Releases du dépôt ne peut
+pas recevoir de fichier depuis l'environnement qui a préparé cette version
+(`uploads.github.com` y est inaccessible). Ce n'est pas bloquant, parce que
+l'archive est **entièrement reconstructible** depuis le tag — et c'est vérifié :
+
+```sh
+curl -L -o omarchy-cm1406.tar.gz \
+  https://codeload.github.com/lino739815-ai/omarchy-cm1406/tar.gz/refs/tags/v0.1.0
+bsdtar -xf omarchy-cm1406.tar.gz
+cd omarchy-cm1406-*/
+bash scripts/build-overlay.sh     # -> dist/omarchy-cm1406-v0.1.0.tar.gz
+```
+
+Le contenu obtenu est identique (vérifié par `diff -r`) à l'archive construite
+ici ; seul le sha256 diffère, parce que le `tar` enregistre des horodatages.
+`install.sh --help`, `--list` et `run-overlay.sh --help` ont été exécutés sur
+l'archive reconstruite par ce chemin.
+
 ## Non publié — le `-Syu` de la clé disparaît, et le pas qui attend le dit
 
 « Lancé depuis plus d'une heure et c'est toujours en cours. » La cause restante
