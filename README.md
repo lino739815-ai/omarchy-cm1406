@@ -23,10 +23,10 @@ Hyprland ; le second vise le disque interne d'un autre Chromebook.
 
 **L'installeur de base est recopié dans ce dépôt** (`vendor/boot-arch-linux-on-CM1406`,
 **v1.70**, MIT, avec sa licence et sa provenance). Ce n'est pas une enveloppe
-autour de lui : c'est son code, exécuté ici, avec deux modifications — la liste
-de paquets devient Omarchy, la console terminale devient la session Omarchy. Sa
-séquence de démarrage est intacte, parce que c'est la seule qui a démarré sur
-cette machine.
+autour de lui : c'est son code, exécuté ici. Sa séquence de démarrage est
+intacte — le repacking du noyau, la commande de boot, le GPT façon ChromeOS —
+parce que c'est la seule qui ait démarré sur cette machine. Ce qui change est
+ailleurs, et c'est dit exactement plus bas (§ *Ce qui est installé*).
 
 [base]: https://github.com/codebutnotnerd/boot-arch-linux-on-CM1406-asus-without-using-ssh
 [lenovo]: https://github.com/zoan37/lenovo-slim3-chromebook-omarchy
@@ -47,7 +47,7 @@ installations réelles sur un CM1406 ont eu lieu pour en arriver là.
 | Bureau Hyprland démarré tout seul | **pas encore observé sur cette machine** |
 | GPU Mali (libmali de ChromeOS + shim EGL) | chaîne installée, **rendu non observé** |
 | Clonage sur l'eMMC (`cmed-install-emmc`) | fourni, **pas encore essayé** |
-| Mécanique (syntaxe, bibliothèques, disposition) | 111 tests, sans matériel |
+| Mécanique (syntaxe, bibliothèques, disposition) | 112 tests, sans matériel |
 
 ### Le blocage, et comment il est contourné
 
@@ -89,10 +89,6 @@ sudo install-graphic.sh
 
 Si ALARM lui-même n'offre pas `hyprland` dans les données de synchronisation, le
 message le dit au lieu de faire croire à un problème local.
-
-```sh
-sudo install-graphic.sh     # installe Hyprland et le bureau, puis le met au boot
-```
 
 Limites héritées de la plateforme : le noyau ChromeOS n'a ni VT ni console
 framebuffer — une session qui échoue est un écran noir, ce qui est arrivé six
@@ -139,9 +135,11 @@ VT2 de ChromeOS.
 | Paquets d'Omarchy | 10–40 min selon le Wi-Fi |
 
 **L'extraction est le gros du temps, et c'est de l'écriture USB pure : il n'y a
-pas de raccourci.** Une clé USB 3.0 divise ce temps par cinq environ. Depuis la
-onzième version, une ligne s'affiche toutes les 15 s (`… 1834 MiB, 12840 entries
-written`), donc « est-ce bloqué ? » a une réponse à l'écran.
+pas de raccourci.** Une clé USB 3.0 divise ce temps par cinq environ. Une ligne
+s'affiche toutes les 15 s (`… 1834 MiB written, 2266 MiB left on the stick`),
+donc « est-ce bloqué ? » a une réponse à l'écran. Cette ligne lit `df`, pas
+l'arborescence : la version qui comptait les fichiers ralentissait elle-même
+l'extraction qu'elle mesurait.
 
 Pour vérifier depuis une seconde fenêtre VT2 (`Ctrl+Alt+→`) :
 
@@ -206,8 +204,10 @@ qu'il a toujours fait — partitionner la clé en GPT façon ChromeOS, extraire 
 Linux ARM, copier depuis ChromeOS les modules du noyau et les firmwares du
 CM1406, reprendre le Wi-Fi enregistré dans ChromeOS, demander le mot de passe,
 régler `dev_boot_usb` / `dev_boot_signed_only`, re-signer le noyau ChromeOS avec
-les clefs de développement — sauf à trois endroits, où Arch cède la place à
-Omarchy :
+les clefs de développement — sauf à quatre endroits : deux pour mettre Omarchy à la place
+du terminal d'Arch (la liste de paquets, la session), et deux que seuls les
+essais réels ont imposés (le compteur d'extraction, et le message dans le shell
+qui dit quoi taper quand le bureau manque).
 
 | Ce que fait l'installeur de référence | Ce qu'il fait ici |
 |---|---|
@@ -215,9 +215,13 @@ Omarchy :
 | active `tarkin-console.service` (cage + foot sur l'écran) | `omarchy/20-session.sh` : `omarchy-desktop@<utilisateur>.service`, seatd sans VT, groupe `seat`, console gardée en mode de secours et minuterie de retour automatique |
 | — | `/home/alarm/.bashrc` reçoit un message qui dit quoi taper si le bureau manque |
 
-Tout le reste du fichier est celui de la v1.70, octet pour octet. C'est
-délibéré : c'est cette séquence qui démarre sur cet appareil, et une réécriture
-n'aurait aucune raison d'être meilleure que l'original. La provenance et la
+La séquence d'amorçage, elle, est celle de la v1.70 sans changement : le
+repacking du noyau avec les clefs de développement, la commande de boot, le GPT
+façon ChromeOS, `wipe_old_signatures`, `cgpt`. C'est délibéré — c'est cette
+séquence qui démarre sur cet appareil, et une réécriture n'aurait aucune raison
+d'être meilleure que l'original. Pour le reste, `diff` entre le fichier vendu et
+l'amont fait 109 lignes : les quatre endroits ci-dessus, plus leurs commentaires
+qui expliquent chacun quel essai les a rendus nécessaires. La provenance et la
 licence sont dans `vendor/boot-arch-linux-on-CM1406/ORIGINE.md`.
 
 ### Ce que l'installateur d'Omarchy fait, étape par étape
@@ -229,10 +233,11 @@ C'est ce que onze essais réels ont appris à rendre robuste. Chaque étape exis
 |---|---|---|
 | 4a | réparer les entrées pacman sans `desc` | `could not open file …/desc` : une écriture interrompue cassait toute résolution |
 | 4b | `pacman -Syu` avant les paquets | `libhyprutils.so=9-64` : la racine était trop vieille pour le `hyprland` du dépôt |
+| 4e | `hyprland` retiré du lot, installé seul | une transaction de 181 paquets échouait à cause de lui, puis les 180 autres passaient **un par un** |
 | 4c | retenir les mises à jour impossibles | `cannot be UPGRADED` : réessayer indéfiniment ne sert à rien, il faut garder ce qui marche |
 | 4d | installer les fournisseurs de polices d'avance | `There are 14 providers available for ttf-font` : `--noconfirm` ne sait pas choisir parmi 14 |
-| 5 | filtrer avec `pacman -Sp`, sauter l'insatisfiable | un paquet impossible refusait les 160 autres |
-| 6 | `hyprland` demandé explicitement, puis `omarchy` | le méta-paquet ne doit pas retenir le compositeur en otage |
+| 5 | filtrer avec `pacman -Sp`, sauter l'insatisfiable, sortir `hyprland` du lot | un paquet impossible refusait les 160 autres, et le repli les installait un par un |
+| 6 | `hyprland` demandé à **ALARM** (`alarm/hyprland`), soname vérifiée, puis `omarchy` | le méta-paquet ne doit pas retenir le compositeur en otage, et la build d'Omarchy réclamait un `hyprgraphics` inexistant |
 | 6b | userspace Mali (`install-hyprland.sh --gpu-only`) | sans lui, Hyprland ne dessine pas sur le Mali-G57 |
 | 7 | vérifications Omarchy, sans `die` | `die` ici coûtait le bureau **et** la console |
 | 9 | session : bureau si `Hyprland` existe | la décision portait sur le méta-paquet, pas sur le compositeur |
@@ -288,7 +293,7 @@ vendor/boot-arch-linux-on-CM1406/  l'installeur de base v1.70 et son payload Oma
 versions.env                   épinglages et empreintes de la version
 scripts/build-overlay.sh       l'archive de release (utilisée par les tests et la CI)
 scripts/sync-omarchy-lists.sh  mainteneur : rafraîchit listes + gabarits
-tests/                         111 tests : syntaxe bash, bibliothèques, disposition,
+tests/                         112 tests : syntaxe bash, bibliothèques, disposition,
                                cohérence, et un test par échec réellement observé
 docs/                          installation, récupération, guide, mises à jour, architecture,
                                disque interne, release
