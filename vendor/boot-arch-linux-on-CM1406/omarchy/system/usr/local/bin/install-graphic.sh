@@ -73,6 +73,43 @@ if ! bash "$PAYLOAD/install-omarchy.sh"; then
   warn "the installer reported a problem; checking what is actually on the machine"
 fi
 
+# Hyprland and hyprgraphics must come from the same repository, or pacman keeps
+# one candidate for each half of the pair and the transaction fails forever.
+#
+# Verified on archlinuxarm.org, 2026-12-09: ALARM publishes hyprgraphics 0.8.0-1
+# (Provides libhyprgraphics.so=7-64) and hyprland 0.57.2-4, built the same day.
+# A Hyprland asking for =6-64 therefore did not come from ALARM: it came from
+# Omarchy's repository, which builds it against a hyprgraphics it does not
+# publish for aarch64.
+#
+# pacman.conf(5): the first repository wins "regardless of version number", and
+# Omarchy is first on purpose. Naming the repository is the one form that steps
+# around that order - and "an enabled repository can be operated on explicitly"
+# is the documented guarantee. This is what the reference project gets by having
+# no [omarchy] section at all: on that stick, `pacman -S hyprland` can only mean
+# Arch Linux ARM's build.
+soname_of() {
+  pacman -Qi "$1" 2>/dev/null | sed -n 's/^Provides *: *//p' | tr ' ' '\n' \
+    | sed -n "s/^libhyprgraphics\.so=\([0-9]*\)-64$/\1/p" | head -n1
+}
+need="$(soname_of hyprland)"
+have="$(soname_of hyprgraphics)"
+if [[ -n "$need" ]]; then
+  if [[ "$need" == "$have" ]]; then
+    ok "Hyprland and hyprgraphics agree (libhyprgraphics.so=$need)."
+  else
+    warn "Hyprland wants libhyprgraphics.so=$need, hyprgraphics provides $have."
+    say "Replacing Hyprland with Arch Linux ARM's build, made against hyprgraphics."
+    if pacman -S --needed --noconfirm --noprogressbar alarm/hyprland; then
+      ok "Hyprland now comes from Arch Linux ARM (libhyprgraphics.so=$have)."
+    else
+      warn "Arch Linux ARM's build did not install; Hyprland is left as it was."
+      warn "  Nothing here can rebuild a package that a repository does not publish."
+    fi
+  fi
+  echo
+fi
+
 # The Mali userspace, separately and explicitly.
 #
 # This is what makes the difference between a desktop that draws and one that

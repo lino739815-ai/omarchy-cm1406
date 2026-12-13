@@ -61,6 +61,61 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — Hyprland vient d'Arch Linux ARM
+
+Les quatre derniers essais se sont battus contre la même erreur sans jamais
+trouver sa cause. Elle est trouvée, et elle n'est pas là où je la cherchais.
+
+### Le fait vérifié (archlinuxarm.org, 2026-12-09)
+
+| paquet | version | déclare |
+| --- | --- | --- |
+| `hyprgraphics` (ALARM `extra`) | `0.8.0-1` | `libhyprgraphics.so=7-64` |
+| `hyprland` (ALARM `extra`) | `0.57.2-4`, compilé le même jour | — |
+
+**ALARM n'a jamais publié de soname `6`.** Le `hyprland` de la clé réclamait
+`6-64`, donc il **ne venait pas d'ALARM** : il venait du dépôt Omarchy, qui
+compile contre un `hyprgraphics` qu'il ne publie pas pour aarch64.
+
+Je disais « deux dépôts distants sont en désaccord, rien à faire localement ».
+C'était faux : ils ne sont pas deux à se disputer, c'est **Omarchy seul** qui
+publie une paire incohérente. ALARM publie une paire cohérente. Il suffisait de
+la prendre.
+
+### Pourquoi la première tentative ne pouvait pas marcher
+
+La version précédente demandait `pacman -S hyprland`, puis, en désespoir de
+cause, une build **antérieure** d'Omarchy. Les deux sont dans le même dépôt
+cassé : une build plus ancienne d'Omarchy reste compilée contre un
+`hyprgraphics` qu'Omarchy ne publie pas.
+
+Et `pacman -S hyprland` ne **peut pas** atteindre ALARM : `pacman.conf(5)` dit
+que le premier dépôt l'emporte *« quel que soit le numéro de version »*, et
+`[omarchy]` est en premier exprès.
+
+### Le correctif
+
+```
+pacman -S alarm/hyprland    # le dépôt est nommé, l'ordre ne décide plus
+```
+
+« Nommer un dépôt explicitement fonctionne quel que soit son niveau `Usage` » —
+c'est la garantie documentée, et c'est exactement ce que le projet de référence
+obtient en n'ayant **aucune** section `[omarchy]` : chez lui, `pacman -S
+hyprland` ne peut désigner qu'ALARM.
+
+- `hyprland` est demandé **à ALARM en premier**, Omarchy en second recours.
+- S'il est **déjà installé** avec la mauvaise soname, il est **remplacé** — la
+  vraie réparation, puisque le réinstaller à l'identique ne peut rien changer.
+- `install-graphic.sh` refait le contrôle (`pacman -Qi … Provides`, comparaison
+  de sonames) : réparable **sur une clé déjà bootée**, sans rien reconstruire.
+- Si ALARM n'offre pas `hyprland` dans les données de synchronisation, le message
+  le dit au lieu de laisser croire à un problème local.
+
+111 tests (contre 108), dont 3 qui verrouillent ce raisonnement : ALARM nommé
+avant Omarchy, la réparation présente dans les trois copies du script, et
+l'absence d'arithmétique sur les versions (c'est elle qui avait produit `0.51.-1`).
+
 ## Non publié — la boucle du GPU, et un rapporteur qui ralentissait tout
 
 Douzième essai : **15 heures**, et « Hyprland is not installed » à nouveau.

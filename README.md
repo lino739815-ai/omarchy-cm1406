@@ -42,32 +42,53 @@ installations réelles sur un CM1406 ont eu lieu pour en arriver là.
 | Clé qui démarre, console ou bureau | **vérifié sur matériel** (cage + foot, `SEATD_VTBOUND=0`) |
 | Noyau, firmware, Wi-Fi (MT7925), `pacman` | **vérifié sur matériel** |
 | Retenue du noyau (`IgnorePkg`, `--ignore`) | **vérifiée** — `pacman-conf` la voit |
-| Jeu de paquets Omarchy (aarch64, canal stable) | installé, **sauf `hyprland`** — voir ci-dessous |
+| Jeu de paquets Omarchy (aarch64, canal stable) | installé, `hyprland` pris chez **Arch Linux ARM** — voir ci-dessous |
 | `install-graphic.sh` sur la clé | fourni, à lancer si le bureau manque |
 | Bureau Hyprland démarré tout seul | **pas encore observé sur cette machine** |
 | GPU Mali (libmali de ChromeOS + shim EGL) | chaîne installée, **rendu non observé** |
 | Clonage sur l'eMMC (`cmed-install-emmc`) | fourni, **pas encore essayé** |
-| Mécanique (syntaxe, bibliothèques, disposition) | 107 tests, sans matériel |
+| Mécanique (syntaxe, bibliothèques, disposition) | 111 tests, sans matériel |
 
-### Le blocage restant, dit franchement
+### Le blocage, et comment il est contourné
 
-**Hyprland ne s'installe pas encore, et ce n'est pas corrigeable ici.**
+Pendant quatre essais, la même boucle : `hyprland` réclame
+`libhyprgraphics.so=6-64`, et `hyprgraphics` refuse de bouger. Voici la cause,
+vérifiée sur archlinuxarm.org le 2026-12-09 :
 
-Le dépôt aarch64 d'Omarchy publie `hyprland` avec une dépendance
-`libhyprgraphics.so=6-64`. Le `hyprgraphics` que ce même dépôt publie est
-`0.8.0-1`, et il fournit une autre soname. Le dépôt est donc **en désaccord avec
-lui-même** : la version de `hyprland` qu'il annonce ne peut pas être satisfaite
-par la version de `hyprgraphics` qu'il fournit.
+| paquet | version | déclare |
+| --- | --- | --- |
+| `hyprgraphics` (ALARM `extra`) | `0.8.0-1` | `libhyprgraphics.so=**7**-64` |
+| `hyprland` (ALARM `extra`) | `0.57.2-4`, compilé le même jour | — |
 
-Ce que l'installeur fait de mieux : il essaie la version du dépôt, puis une
-**version antérieure** de `hyprland` (une build plus ancienne correspond à
-l'`hyprgraphics` qui existe), puis il le dit clairement et laisse une machine
-utilisable. Si les deux échouent, le message nomme les deux versions et renvoie
-vers `omarchy-cmed why`.
+**ALARM n'a jamais publié de soname `6`.** Le `hyprland` de la clé, qui réclame
+`6-64`, **ne vient donc pas d'Arch Linux ARM** : il vient du dépôt Omarchy, qui
+le compile contre un `hyprgraphics` qu'il ne publie pas pour aarch64.
 
-Ce n'est pas un défaut de ce dépôt et aucun correctif local ne peut réconcilier
-deux dépôts distants. En revanche, tout le reste est en place pour que le jour où
-ils sont d'accord, **le bureau démarre sans rien refaire** :
+D'où le contournement, qui est celui du projet de référence :
+
+```sh
+pacman -S alarm/hyprland     # le dépôt est nommé, donc l'ordre ne décide plus
+```
+
+`pacman.conf(5)` est explicite : le premier dépôt l'emporte **« quel que soit le
+numéro de version »**, et `[omarchy]` est en premier exprès. Nommer le dépôt est
+la seule forme qui passe outre — et nommer un dépôt explicitement fonctionne
+« quel que soit son niveau `Usage` ». C'est exactement ce que le projet de
+référence obtient en n'ayant **aucune** section `[omarchy]` : chez lui,
+`pacman -S hyprland` ne peut désigner que la build d'ALARM. La sienne et son
+`hyprgraphics` sont compilés ensemble, donc ils ne peuvent pas se contredire.
+
+Concrètement : `hyprland` vient maintenant d'ALARM **en premier**, et s'il est
+déjà installé avec la mauvaise soname, il est **remplacé** par la build d'ALARM.
+Le même contrôle est refait par `install-graphic.sh`, donc c'est réparable sur
+une clé déjà bootée, sans rien reconstruire :
+
+```sh
+sudo install-graphic.sh
+```
+
+Si ALARM lui-même n'offre pas `hyprland` dans les données de synchronisation, le
+message le dit au lieu de faire croire à un problème local.
 
 ```sh
 sudo install-graphic.sh     # installe Hyprland et le bureau, puis le met au boot
@@ -267,7 +288,7 @@ vendor/boot-arch-linux-on-CM1406/  l'installeur de base v1.70 et son payload Oma
 versions.env                   épinglages et empreintes de la version
 scripts/build-overlay.sh       l'archive de release (utilisée par les tests et la CI)
 scripts/sync-omarchy-lists.sh  mainteneur : rafraîchit listes + gabarits
-tests/                         107 tests : syntaxe bash, bibliothèques, disposition,
+tests/                         111 tests : syntaxe bash, bibliothèques, disposition,
                                cohérence, et un test par échec réellement observé
 docs/                          installation, récupération, guide, mises à jour, architecture,
                                disque interne, release

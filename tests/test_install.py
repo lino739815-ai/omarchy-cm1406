@@ -794,6 +794,67 @@ class VendoredInstaller(unittest.TestCase):
         self.assertLess(idx_call, idx_meta,
                         "the meta-package is tried before the compositor")
 
+    def test_hyprland_comes_from_alarm_where_its_hyprgraphics_is(self):
+        """The four-run loop, finally explained and finally fixed.
+
+        Verified on archlinuxarm.org (2026-12-09): hyprgraphics 0.8.0-1
+        Provides libhyprgraphics.so=7-64, and hyprland 0.57.2-4 was built the
+        same day. The stick reported hyprland asking for =6-64, so that Hyprland
+        did NOT come from ALARM: it came from Omarchy's repository, which builds
+        it against a hyprgraphics it never publishes for aarch64.
+
+        pacman.conf(5): the first repository wins "regardless of version
+        number", and [omarchy] is first on purpose. So `pacman -S hyprland`
+        can never reach ALARM's build - the repository has to be named.
+        """
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        code = "\n".join(l for l in script.splitlines() if not l.lstrip().startswith("#"))
+        # 1. ALARM's build is asked for BY NAME, which is the only form that
+        #    steps around the repository order.
+        self.assertIn("alarm/hyprland", code)
+        # 2. It is tried BEFORE the plain name, so a fresh stick never reaches
+        #    Omarchy's mismatched build first.
+        self.assertLess(code.index("alarm/hyprland"),
+                        code.index("install_pkg_stubborn hyprland"),
+                        "Omarchy's hyprland is still tried before ALARM's")
+        # 3. An ALREADY installed Hyprland is checked for the soname mismatch,
+        #    because re-running the installer is the only repair path the user
+        #    has on a stick that already booted.
+        self.assertIn("hyprland_matches_alarm", code)
+        self.assertLess(code.index("hyprland_matches_alarm() {"),
+                        code.index("install_hyprland_first() {"))
+
+    def test_the_soname_mismatch_is_repaired_from_the_stick(self):
+        """Same reasoning, in the script the user can run without rebuilding:
+        Hyprland and hyprgraphics are compared by the soname they declare, and
+        a mismatch is repaired by naming ALARM's repository."""
+        for name in (
+            "overlay/root/usr/local/bin/install-graphic.sh",
+            "vendor/boot-arch-linux-on-CM1406/rootfs/usr/local/bin/install-graphic.sh",
+            "vendor/boot-arch-linux-on-CM1406/omarchy/system/usr/local/bin/install-graphic.sh",
+        ):
+            text = (REPO / name).read_text()
+            code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+            self.assertIn("libhyprgraphics", code, name)
+            self.assertIn("alarm/hyprland", code, name)
+            # It must read the real Provides lines, not guess from versions.
+            self.assertIn("Provides", code, name)
+            self.assertIn("soname_of", code, name)
+
+    def test_the_versions_are_read_from_what_is_installed(self):
+        """"hyprgraphics is installed but hyprland wants a different soname"
+        was printed four times from a guess. The repair reads `pacman -Qi`
+        Provides and compares numbers, so a version bump on either side is
+        reported as it is instead of being assumed."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        block = script[script.index("hyprland_matches_alarm() {"):
+                       script.index("install_hyprland_from_alarm() {")]
+        self.assertIn("pacman -Qi hyprland", block)
+        self.assertIn("pacman -Qi hyprgraphics", block)
+        self.assertIn("Provides", block)
+        # And no arithmetic on version strings: that is how 0.51.-1 happened.
+        self.assertNotIn("awk", block)
+
     def test_a_failed_omarchy_install_does_not_abort(self):
         """`die` on omarchy's failure left the stick with no desktop AND no
         console. A machine with a broken Hyprland but a working terminal is
