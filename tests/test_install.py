@@ -858,6 +858,25 @@ class VendoredInstaller(unittest.TestCase):
         self.assertIn("log \"$p: retrying without a database refresh", branch)
         self.assertIn('log "$p: refreshing the package database and retrying"', branch)
 
+    def test_the_extraction_is_flushed_once_not_twice(self):
+        """A full sync() purges every dirty page on the machine, including the
+        page cache of the extraction that is already on the stick. The step used
+        to do: sync, write a two-line marker, sync again - minutes of USB 2
+        writing to flush a few bytes. One flush must cover both, and the marker
+        must be written BEFORE it so a resume still knows the step finished."""
+        text = (self.VENDOR / "install/install-usb.sh").read_text()
+        lines = text.splitlines()
+        start = next(i for i, l in enumerate(lines) if l.strip().startswith("bsdtar -xpf"))
+        end = next(i for i, l in enumerate(lines) if i > start and l.strip() == "fi")
+        runs = [l.strip() for l in lines[start:end]
+                if l.strip() and not l.strip().startswith("#")]
+        self.assertEqual(runs.count("sync"), 1, f"the extraction flushes {runs.count('sync')} times")
+        i_date = next(i for i, s in enumerate(runs) if s.startswith("date"))
+        i_sync = max(i for i, s in enumerate(runs) if s == "sync")
+        i_done = next(i for i, s in enumerate(runs) if s.startswith("mark_done"))
+        self.assertLess(i_date, i_sync, "the marker is written after the flush: a resume would not see it")
+        self.assertLess(i_sync, i_done, "mark_done is recorded before the data is on the stick")
+
     def test_the_package_store_path_reaches_the_reference_installer(self):
         """A variable that is set but never exported is a variable that does not
         exist for install-usb.sh. go.sh execs it with `env CONFIRM_ERASE=...`,

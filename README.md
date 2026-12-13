@@ -47,7 +47,7 @@ installations réelles sur un CM1406 ont eu lieu pour en arriver là.
 | Bureau Hyprland démarré tout seul | **pas encore observé sur cette machine** |
 | GPU Mali (libmali de ChromeOS + shim EGL) | chaîne installée, **rendu non observé** |
 | Clonage sur l'eMMC (`cmed-install-emmc`) | fourni, **pas encore essayé** |
-| Mécanique (syntaxe, bibliothèques, disposition) | 116 tests, sans matériel |
+| Mécanique (syntaxe, bibliothèques, disposition) | 117 tests, sans matériel |
 
 ### Le blocage, et comment il est contourné
 
@@ -133,6 +133,12 @@ VT2 de ChromeOS.
 | **Extraction sur la clé (4,5 Go, ~30 000 fichiers)** | **25 min en USB 3, jusqu'à 2 h en USB 2** | rien : c'est de l'écriture USB pure |
 | `pacman -Syu` (mise à jour complète de la racine) | 10–30 min | **évitée** à partir de la 2ᵉ installation (cache) |
 | Paquets d'Omarchy (181 + dépendances) | 10–40 min selon le Wi-Fi | **évitée** à partir de la 2ᵉ installation (cache) |
+
+Trois choses ont été retirées du chemin critique et ne coûtent plus rien : le
+compteur qui parcourait les 30 000 fichiers toutes les 15 secondes (480 parcours
+complets sur une extraction de 2 h), la transaction de 181 paquets qui échouait
+puis se rejouait paquet par paquet, et le double `sync` qui purgait deux fois
+tout le cache d'écriture.
 
 Ce qui **reste** téléchargé, et qui ne peut pas être évité : ce que les dépôts
 publient après la fabrication de l'archive. Une clé installée aujourd'hui et
@@ -317,7 +323,7 @@ vendor/boot-arch-linux-on-CM1406/  l'installeur de base v1.70 et son payload Oma
 versions.env                   épinglages et empreintes de la version
 scripts/build-overlay.sh       l'archive de release (utilisée par les tests et la CI)
 scripts/sync-omarchy-lists.sh  mainteneur : rafraîchit listes + gabarits
-tests/                         116 tests : syntaxe bash, bibliothèques, disposition,
+tests/                         117 tests : syntaxe bash, bibliothèques, disposition,
                                cohérence, et un test par échec réellement observé
 docs/                          installation, récupération, guide, mises à jour, architecture,
                                disque interne, release

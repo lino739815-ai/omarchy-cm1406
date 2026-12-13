@@ -61,6 +61,35 @@ provenance sont là, le disque n'est jamais passé à `go.sh`, la séquence de
 démarrage est intacte, il n'y a que deux points de modification, et le release
 ne télécharge plus l'installeur de base.
 
+## Non publié — un flush au lieu de deux
+
+En regardant où passe le temps, un défaut net dans l'étape d'extraction :
+
+```
+bsdtar ...        # 2 h sur une USB 2
+sync              # purge TOUT le cache d'écriture de la machine
+mkdir ...; date > marqueur    # ecrit deux lignes
+sync              # re-purge tout, pour deux lignes
+```
+
+`sync()` ne connaît pas de portée : il vide chaque page sale du système, y
+compris celles de l'extraction qui sont **déjà** sur la clé. Le second appel
+n'existe que pour deux lignes de marqueur, et sur une USB 2 il coûte le temps de
+réécrire tout ce qui est encore en cache. Le marqueur est maintenant écrit
+**avant** un seul flush, et `mark_done` toujours après.
+
+L'ordre est verrouillé par un test : marqueur → `sync` → `mark_done`. Un
+`mark_done` avant le flush ferait croire à une reprise réussie sur des données
+qui ne sont pas encore sur la clé.
+
+Ce que je n'affirme pas : le gain exact en minutes. Il n'y a pas d'USB 2 dans
+l'environnement de développement, et `mkfs.ext4` n'y est même pas installé — donc
+rien de tout cela n'est mesurable ici. Ce qui est certain, c'est que sur une
+extraction de deux heures, 480 parcours complets de 30 000 fichiers et un flush
+total ont disparu du chemin.
+
+117 tests (contre 116).
+
 ## Non publié — le cache ne mourait à chaque fois
 
 Vérification de ce qui est **réellement** intégrables, et de ce qui ne l'est pas.
