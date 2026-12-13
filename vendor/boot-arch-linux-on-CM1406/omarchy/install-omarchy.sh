@@ -468,6 +468,21 @@ printf '%s\n' wpa_supplicant iw pciutils seatd cage foot foot-terminfo ttf-dejav
   >>"$set_list"
 sort -u "$set_list" -o "$set_list"
 
+# hyprland leaves this list, and this is not cosmetic.
+#
+# It is package 68 of the 181, and pacman resolves a sync transaction as a whole:
+# one member whose dependency cannot be satisfied makes the WHOLE transaction
+# fail to prepare. The bulk install then fell back to installing the other 180
+# one at a time - 180 separate downloads, 180 separate transactions, and a wall
+# of warnings - before step 6 could even try the compositor.
+#
+# Step 6 installs hyprland on its own, with the soname check and ALARM's
+# repository named (see hyprland_matches_alarm). Taking it out here means the
+# other 180 install in ONE transaction, which is what the reference project's
+# `pacman -S ... hyprland ...` does on a repository set where hyprland is
+# resolvable. Same outcome, one transaction instead of one hundred and eighty.
+sed -i '/^hyprland$/d' "$set_list"
+
 # Only what is missing: this rootfs is a full Arch Linux ARM tree, and
 # reinstalling all of it would need the space twice over.
 todo="$(mktemp)"; trap 'rm -f "$set_list" "$x86" "$todo"' EXIT

@@ -824,6 +824,31 @@ class VendoredInstaller(unittest.TestCase):
         self.assertLess(code.index("hyprland_matches_alarm() {"),
                         code.index("install_hyprland_first() {"))
 
+    def test_hyprland_does_not_poison_the_bulk_transaction(self):
+        """hyprland is package 68 of the 181. pacman resolves a sync transaction
+        as a whole, so one member it cannot satisfy makes the entire transaction
+        fail to prepare - and the fallback then installs the other 180 one at a
+        time, which is 180 downloads and 180 transactions. It must be removed
+        from the bulk list and installed on its own by step 6."""
+        script = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
+        code = "\n".join(l for l in script.splitlines() if not l.lstrip().startswith("#"))
+        # 1. It is dropped from the list, by an exact match only.
+        self.assertIn('sed -i \'/^hyprland$/d\' "$set_list"', code)
+        # 2. Before the list is used for the bulk transaction.
+        self.assertLess(code.index('/^hyprland$/d'), code.index('pacman -Sp --print-format'),
+                        "hyprland is removed after the transaction is prepared")
+        # 3. Step 6 still installs it, so removing it from the list cannot lose it.
+        self.assertGreater(code.index("install_hyprland_first || true"),
+                           code.index('/^hyprland$/d'))
+        # 4. The exact-match anchor matters: the other hypr* packages must
+        #    survive the filter. The list is still the source of truth for them;
+        #    only `hyprland` itself leaves it.
+        packages = (REPO / "install/lists/omarchy-base.packages").read_text().splitlines()
+        for keep in ("hyprland-guiutils", "hyprland-preview-share-picker",
+                     "hyprpicker", "hyprsunset"):
+            self.assertIn(keep, packages, f"{keep} was lost from the package list")
+        self.assertIn("hyprland", packages, "hyprland left the list file itself")
+
     def test_the_soname_mismatch_is_repaired_from_the_stick(self):
         """Same reasoning, in the script the user can run without rebuilding:
         Hyprland and hyprgraphics are compared by the soname they declare, and
