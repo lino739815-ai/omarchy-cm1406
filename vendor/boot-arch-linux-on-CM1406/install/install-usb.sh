@@ -1188,6 +1188,26 @@ elif step_done packages && [[ -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/sudo" ]
 else
   step_start packages
   echo "== Installing the terminal (cage, foot, seatd), Wi-Fi tools and sudo in the new rootfs (isolated chroot, needs network)..."
+  # A clock, because this is the other step that can look hung.
+  #
+  # The extraction has a reporter that prints MiB written. This step had
+  # nothing: pacman -Sy then a transaction, and on a slow link the screen sits
+  # still for minutes. "More than an hour and still running" is exactly what a
+  # silent step produces, whether or not anything is wrong.
+  #
+  # It cannot report progress - pacman writes to the chroot's stdout, which is
+  # this terminal but is not a progress counter - so it reports elapsed time,
+  # which is enough to answer the only question: is it alive?
+  (
+    i=0
+    while :; do
+      sleep 15
+      i=$(( i + 15 ))
+      printf '   ... packages: %dm%02ds elapsed (the package cache is kept, so a rerun does not download this again)\n' $(( i / 60 )) $(( i % 60 ))
+    done
+  ) &
+  pkg_reporter=$!
+  trap 'kill "$pkg_reporter" 2>/dev/null || true' EXIT
   sync
   mask_hooks
   rm -f "$MNT/var/lib/pacman/db.lck"
@@ -1262,16 +1282,54 @@ else
     #    month-later operation. This is what `omarchy-cmed install` reads.
     #  - /var/tmp/omarchy-cmed-payload is kept because install-usb.sh itself
     #    looks there later in this same run (the session guard, below).
-    rm -rf "$MNT/var/lib/omarchy-cmed/payload" "$MNT/var/tmp/omarchy-cmed-payload"
+    rm -rf "$MNT/var/lib/omarchy-cmed/payload"
+    rm -f "$MNT/var/tmp/omarchy-cmed-payload"
     cp -a "$OMARCHY_PAYLOAD_SRC" "$MNT/var/lib/omarchy-cmed/payload" \
       || die "Could not copy the Omarchy payload into the target."
-    cp -a "$OMARCHY_PAYLOAD_SRC" "$MNT/var/tmp/omarchy-cmed-payload" \
-      || die "Could not copy the Omarchy payload into the target."
-    chmod -R a+rX "$MNT/var/lib/omarchy-cmed/payload" "$MNT/var/tmp/omarchy-cmed-payload"
+    # The second path is a SYMLINK, not a copy. The payload is 41 files and a few
+    # hundred kilobytes, so copying it twice would cost little - but on USB with
+    # a cold cache every inode is a seek, and there is no reason to write the same
+    # tree twice onto the stick. `omarchy-cmed install` prefers /var/lib, and
+    # install-usb.sh checks /var/tmp later in this run.
+    ln -sfn /var/lib/omarchy-cmed/payload "$MNT/var/tmp/omarchy-cmed-payload" \
+      || die "Could not link the Omarchy payload in the target."
+    chmod -R a+rX "$MNT/var/lib/omarchy-cmed/payload"
   else
-  in_chroot /bin/bash -c 'pacman-key --init >/dev/null 2>&1 && pacman-key --populate archlinuxarm >/dev/null 2>&1 && pacman -Syu --noconfirm --noprogressbar --needed --ignore linux-aarch64,linux-aarch64-headers wpa_supplicant iw pciutils seatd cage foot foot-terminfo ttf-dejavu sudo nano' \
-    || { PKG_OK=0; echo "[!] Package install failed (no network from this shell?)." >&2; }
+  # omarchy-cmed: `-Syu` replaced by `-Sy`, and this is the last big cost removed.
+  #
+  # Upstream runs `pacman -Syu` here: a FULL SYSTEM UPGRADE, with the ten packages
+  # added in the same transaction. On the image its author tested, extracted
+  # minutes earlier, that upgrade is nearly free.
+  #
+  # The image actually served is a release asset built on a fixed date - 791 MiB,
+  # 2026-11-16. By the time it is extracted here it is weeks old, so the same
+  # `-Syu` re-downloads and re-extracts every base package that moved since:
+  # glibc, gcc, python, systemd, mesa. Hundreds of megabytes of writing onto a
+  # USB stick that has just had 4.5 GiB written to it.
+  #
+  # None of that is needed for what this step is FOR. wpa_supplicant, iw,
+  # pciutils, seatd, cage, foot, ttf-dejavu, sudo and nano are applications, not
+  # a system library chain. They install against this rootfs exactly as it came
+  # out of the archive - the same archive the upstream author tested.
+  #
+  # So: `-Sy` refreshes the package DATABASES, which is all the install below
+  # needs, and the packages go in WITHOUT `-u`. The desktop is installed later,
+  # from the stick, and THAT step does its own full upgrade - on the machine, on
+  # the disk it will run from, which is where an upgrade belongs.
+  #
+  # If a version conflict does appear, the fallback is explicit and costs the
+  # old behaviour only when it is actually required.
+  PKGS="wpa_supplicant iw pciutils seatd cage foot foot-terminfo ttf-dejavu sudo nano"
+  in_chroot /bin/bash -c "pacman-key --init >/dev/null 2>&1 && pacman-key --populate archlinuxarm >/dev/null 2>&1 && pacman -Sy --noconfirm --noprogressbar >/dev/null 2>&1 && pacman -S --noconfirm --noprogressbar --needed --ignore linux-aarch64,linux-aarch64-headers $PKGS" \
+    || {
+      echo "[i] installing without a system upgrade did not work; retrying with one."
+      echo "    (this is the slow path: a full upgrade of the rootfs)"
+      in_chroot /bin/bash -c "pacman -Syu --noconfirm --noprogressbar --needed --ignore linux-aarch64,linux-aarch64-headers $PKGS" \
+        || { PKG_OK=0; echo "[!] Package install failed (no network from this shell?)." >&2; }
+    }
   fi
+  kill "$pkg_reporter" 2>/dev/null || true
+  wait "$pkg_reporter" 2>/dev/null || true
   sync
   [[ -x "$MNT/usr/bin/wpa_supplicant" && -x "$MNT/usr/bin/cage" && -x "$MNT/usr/bin/foot" && -x "$MNT/usr/bin/seatd" && -x "$MNT/usr/bin/sudo" ]] || PKG_OK=0
   unmask_hooks

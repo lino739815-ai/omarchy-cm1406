@@ -4,6 +4,25 @@ Les versions suivent le dépôt (`VERSION`), pas Omarchy ni l'installeur de base
 `versions.env` dit quel Omarchy et quel `boot-arch-linux-on-CM1406` chaque
 version de l'overlay cible.
 
+## Non publié — le `-Syu` de la clé disparaît, et le pas qui attend le dit
+
+« Lancé depuis plus d'une heure et c'est toujours en cours. » La cause restante
+n'était pas l'extraction : c'était le **`pacman -Syu`** de l'étape des paquets.
+
+- **Le `-Syu` est retiré du chemin normal.** Il est écrit pour l'image que
+  l'auteur de l'upstream a testée, extraite le jour même. L'image réellement
+  servie a des semaines de retard, donc ce `-Syu` re-télécharge et ré-extrait
+  toute la base : glibc, gcc, python, systemd, mesa. Les 10 paquets installés
+  n'en ont pas besoin — ce sont des applications. `-Sy` puis installation, et le
+  `-Syu` complet reste en repli si un conflit de version apparaît.
+- **La mise à jour complète est la bonne, mais ailleurs** : elle a lieu depuis la
+  clé, par `omarchy-cmed install`, sur la machine et sur le disque qui servira.
+- **Le pas des paquets affiche maintenant le temps écoulé**, toutes les 15 s,
+  avec la mention que le cache survit à un redémarrage. C'est le deuxième pas qui
+  pouvait ressembler à un blocage, et il n'affichait rien.
+- **Le payload n'est plus copié deux fois** : un lien symbolique vers la copie
+  durable, plutôt que 41 fichiers écrits deux fois sur l'USB.
+
 ## Non publié — la clé ne fabrique plus le bureau, elle le porte
 
 Décision d'architecture, après la comparaison avec le projet de référence : il
