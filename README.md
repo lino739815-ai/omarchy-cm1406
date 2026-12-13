@@ -47,7 +47,7 @@ installations réelles sur un CM1406 ont eu lieu pour en arriver là.
 | Bureau Hyprland démarré tout seul | **pas encore observé sur cette machine** |
 | GPU Mali (libmali de ChromeOS + shim EGL) | chaîne installée, **rendu non observé** |
 | Clonage sur l'eMMC (`cmed-install-emmc`) | fourni, **pas encore essayé** |
-| Mécanique (syntaxe, bibliothèques, disposition) | 120 tests, sans matériel |
+| Mécanique (syntaxe, bibliothèques, disposition) | 122 tests, sans matériel |
 
 ### Le blocage, et comment il est contourné
 
@@ -149,6 +149,12 @@ Ce qui **reste** téléchargé, et qui ne peut pas être évité : ce que les d�
 publient après la fabrication de l'archive. Une clé installée aujourd'hui et
 reprise dans trois mois doit récupérer les mises à jour — c'est le prix d'un
 système à jour, pas un défaut de l'installeur.
+
+**GNOME n'est plus installé sur une clé Omarchy.** Le script du projet de base
+l'installait parce que, sur un Arch nu, c'est lui le bureau. Ici le bureau est
+Hyprland : ses 19 paquets étaient téléchargés, extraits et configurés pour rien —
+une bonne part des heures. `--no-gnome` le dit explicitement, et nos deux appels
+le passent.
 
 **L'installeur dit maintenant sur quel port USB la clé est branchée.** C'est le
 facteur le plus lourd de toute la durée, et il n'en disait rien : 4,5 Gio en USB 2
@@ -335,7 +341,7 @@ vendor/boot-arch-linux-on-CM1406/  l'installeur de base v1.70 et son payload Oma
 versions.env                   épinglages et empreintes de la version
 scripts/build-overlay.sh       l'archive de release (utilisée par les tests et la CI)
 scripts/sync-omarchy-lists.sh  mainteneur : rafraîchit listes + gabarits
-tests/                         120 tests : syntaxe bash, bibliothèques, disposition,
+tests/                         122 tests : syntaxe bash, bibliothèques, disposition,
                                cohérence, et un test par échec réellement observé
 docs/                          installation, récupération, guide, mises à jour, architecture,
                                disque interne, release

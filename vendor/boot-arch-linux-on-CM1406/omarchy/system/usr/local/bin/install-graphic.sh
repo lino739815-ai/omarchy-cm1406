@@ -119,7 +119,7 @@ fi
 # one the user can trigger without rebuilding anything.
 if [[ -x /home/alarm/install-hyprland.sh ]] && [[ ! -x /usr/local/bin/hyprland-mali ]]; then
   say "Installing the Mali GPU userspace (this is what makes Hyprland draw)."
-  if FORCE_BOARD=1 bash /home/alarm/install-hyprland.sh --gpu-only --skip-gpu-test; then
+  if FORCE_BOARD=1 bash /home/alarm/install-hyprland.sh --gpu-only --skip-gpu-test --no-gnome; then
     ok "Mali GPU userspace installed."
   else
     warn "the Mali GPU userspace could not be installed; Hyprland would fall back"

@@ -892,7 +892,7 @@ if (( omarchy_core_ok )); then
     # refusing to install the GPU because of that would be worse than useless.
     # --skip-gpu-test: the probe needs a running compositor to mean anything;
     # the session below is what actually proves it.
-    if FORCE_BOARD=1 bash /home/alarm/install-hyprland.sh --gpu-only --skip-gpu-test \
+    if FORCE_BOARD=1 bash /home/alarm/install-hyprland.sh --gpu-only --skip-gpu-test --no-gnome \
         >>/var/log/omarchy-install.log 2>&1; then
       [[ -x "$mali_launcher" ]] && mali_ok=1
       log "Mali GPU userspace installed${mali_ok:+ }"

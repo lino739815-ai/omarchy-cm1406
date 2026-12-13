@@ -80,6 +80,11 @@ SKIP_GPU_TEST=0
 REMOVE=0
 PURGE_GPU=0
 WITH_GDM=0
+# GNOME is Omarchy's opposite number, not a dependency of it. Upstream installs
+# it because on a bare Arch it is the desktop; here Omarchy is the desktop, and
+# GNOME costs 19 packages to download, unpack and configure - over an hour on a
+# USB 2 stick. install-omarchy.sh passes this and never means GNOME.
+NO_GNOME=0
 NO_AUTOSTART=0
 MALI_SRC=""
 
@@ -98,6 +103,7 @@ while [[ $# -gt 0 ]]; do
     --purge-gpu) PURGE_GPU=1 ;;
     --with-gdm) WITH_GDM=1 ;;
     --no-autostart) NO_AUTOSTART=1 ;;
+    --no-gnome) NO_GNOME=1 ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown option: $1 (use --help)" ;;
   esac
@@ -108,6 +114,7 @@ done
 (( CONFIG_ONLY == 0 || GPU_ONLY == 0 )) || die "--config-only and --gpu-only are mutually exclusive."
 (( WITH_GDM == 0 || (GPU_ONLY == 0 && CONFIG_ONLY == 0 && REMOVE == 0) )) || die "--with-gdm cannot be combined with --gpu-only, --config-only or --remove."
 (( NO_AUTOSTART == 0 || WITH_GDM == 0 )) || die "--no-autostart cannot be combined with --with-gdm."
+(( NO_GNOME == 0 || WITH_GDM == 0 )) || die "--no-gnome cannot be combined with --with-gdm: GDM is part of GNOME."
 
 if [[ $EUID -eq 0 && -z "${TARKIN_PREFIX:-}" ]]; then
   echo "[-] Do not run this with sudo. Run it as your user: bash install-hyprland.sh (it asks for the sudo password itself)." >&2
@@ -225,13 +232,19 @@ install_packages() {
       want+=("$p")
     fi
   done
-  local gnome_core=(gnome-shell gnome-session gnome-settings-daemon gnome-control-center gdm gnome-keyring xdg-desktop-portal-gnome xdg-user-dirs-gtk gnome-backgrounds gnome-menus)
-  local gnome_apps=(nautilus gnome-console gnome-text-editor gnome-system-monitor gnome-disk-utility gnome-calculator gnome-font-viewer gvfs loupe)
-  for p in "${gnome_core[@]}" "${gnome_apps[@]}"; do
-    if [[ "$installed" != *" $p "* ]]; then
-      want+=("$p")
-    fi
-  done
+  # Skip GNOME entirely unless it was genuinely asked for. On this stick the
+  # desktop is Omarchy's, and GNOME's 19 packages are pure cost.
+  if (( NO_GNOME )); then
+    : # nothing: see NO_GNOME at the top of the file
+  else
+    local gnome_core=(gnome-shell gnome-session gnome-settings-daemon gnome-control-center gdm gnome-keyring xdg-desktop-portal-gnome xdg-user-dirs-gtk gnome-backgrounds gnome-menus)
+    local gnome_apps=(nautilus gnome-console gnome-text-editor gnome-system-monitor gnome-disk-utility gnome-calculator gnome-font-viewer gvfs loupe)
+    for p in "${gnome_core[@]}" "${gnome_apps[@]}"; do
+      if [[ "$installed" != *" $p "* ]]; then
+        want+=("$p")
+      fi
+    done
+  fi
   local cand=()
   for p in "${want[@]}"; do
     if [[ "$synced" == "  " || "$synced" == *" $p "* ]]; then
@@ -270,8 +283,23 @@ install_packages() {
   if (( WITH_GDM )); then
     required+=(gdm gnome-shell)
   fi
-  for c in "${required[@]}"; do
-    command -v "$c" >/dev/null 2>&1 || die "$c is missing after the package step; see the pacman output above. Retry: sudo pacman -Syu --ignore linux-aarch64,linux-aarch64-headers, then bash ~/install-hyprland.sh"
+  # (with NO_GNOME neither is required, and WITH_GDM is refused alongside it)
+  #
+  # gcc is fatal: everything below compiles the EGL shim with it, so there is
+  # nothing to continue with. A missing HYPRLAND is different - the GPU stack
+  # does not need the compositor to exist, only a compiler and the Mali driver.
+  # It used to die here, which threw away the GPU work along with the compositor:
+  # the twentieth run stopped with "Hyprland is missing after the package step"
+  # after installing GNOME and everything else, and got neither.
+  command -v gcc >/dev/null 2>&1 || die "gcc is missing after the package step; see the pacman output above. Retry: sudo pacman -Syu --ignore linux-aarch64,linux-aarch64-headers, then bash ~/install-hyprland.sh"
+  HYPRLAND_MISSING=0
+  for c in Hyprland start-hyprland; do
+    if ! command -v "$c" >/dev/null 2>&1; then
+      HYPRLAND_MISSING=1
+      warn "$c is missing after the package step: the GPU stack is installed anyway,"
+      warn "  and the desktop will start as soon as the compositor is. On this board"
+      warn "  pacman -S alarm/hyprland takes ALARM's build, whose hyprgraphics exists."
+    fi
   done
   for c in gdm gnome-shell; do
     command -v "$c" >/dev/null 2>&1 || warn "$c is not installed (optional: GNOME and --with-gdm only)."
@@ -1728,6 +1756,16 @@ clear_firstboot_markers() {
 
 test_wrapper() {
   local out
+  # Nothing to test when the compositor itself is absent: the launcher exists,
+  # the GPU stack is installed, and saying so is more useful than failing the
+  # whole run at the last step. This is the twentieth run: "Hyprland is missing
+  # after the package step" died here and took the GPU with it.
+  if (( HYPRLAND_MISSING )); then
+    warn "Hyprland is not installed, so the launcher cannot be tried. The Mali GPU"
+    warn "  stack and the launcher are in place; install the compositor and reboot:"
+    warn "    sudo pacman -S alarm/hyprland"
+    return 0
+  fi
   echo "== Sanity check: the launcher must reach Hyprland with the Mali stack..."
   if ! out="$("$WRAPPER" -- --version 2>&1)"; then
     echo "$out" >&2
