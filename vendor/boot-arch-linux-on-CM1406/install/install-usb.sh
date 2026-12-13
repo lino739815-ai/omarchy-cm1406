@@ -906,7 +906,13 @@ else
   kill "$reporter" 2>/dev/null || true
   wait "$reporter" 2>/dev/null || true
   (( bsdtar_status == 0 )) || die "Extracting the rootfs failed (bsdtar exit $bsdtar_status). The stick is incomplete: run the same command again, it resumes."
-  sync
+  # One flush, not two.
+  #
+  # This used to be: sync, then write a two-line marker, then sync AGAIN. A
+  # full sync() purges every dirty page on the machine - including the page
+  # cache from the extraction, which is already on the stick. On a USB 2 stick
+  # that is minutes of writing to end up flushing one file of a few bytes. The
+  # marker is written first here, so a single flush covers both.
   mkdir -p "$STICK_MARK_DIR"
   date -u +%FT%TZ > "$STICK_MARK"
   sync
