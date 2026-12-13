@@ -835,19 +835,47 @@ class VendoredInstaller(unittest.TestCase):
                         code.index("install_hyprland_first() {"))
 
     def test_a_rootfs_beside_the_archive_is_used_instead_of_downloaded(self):
-        """The reference installer's go.sh looks for the tarball in /var/tmp and
-        in the Downloads folders - but not next to its own files, which is where
-        a user drops an image to integrate it. install.sh puts it where go.sh
-        already looks, so integrating an image needs no new plumbing."""
+        """A rootfs image dropped beside the release must be used, not copied.
+
+        go.sh looks for the tarball in /var/tmp and in the Downloads folders -
+        not next to its own files, which is where a user naturally puts one.
+        install.sh used to bridge that by COPYING ~800 MiB to /var/tmp. It
+        passes `--alarm <path>` instead, the reference installer's own option,
+        so the archive is read where it is. Measured: 1.1 s for the copy.
+        """
         text = (REPO / "install.sh").read_text()
         code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
-        self.assertIn("/var/tmp/ArchLinuxARM-aarch64-latest.tar.gz", code)
         self.assertIn('"$dir/ArchLinuxARM-aarch64-latest.tar.gz"', code)
-        # It must be a COPY: the stage directory has to survive an abandoned run.
-        self.assertIn("cp -f", code)
-        self.assertNotIn("mv -f", code)
-        # And it must never overwrite an image that is already there.
-        self.assertIn("[[ ! -f /var/tmp/ArchLinuxARM-aarch64-latest.tar.gz ]]", code)
+        # It must NOT copy the archive any more.
+        self.assertNotIn("cp -f \"$img\"", code,
+                         "install.sh copies the rootfs to /var/tmp again")
+        # The path goes to the reference installer as --alarm.
+        self.assertIn('PASSTHRU+=(--alarm "$CMED_ALARM_SOURCE")', code)
+        # Absolute, because the installer runs after a `cd "$stage"`.
+        self.assertIn("readlink -f", code)
+        # And a .md5 must be beside it, or the install would refuse it later.
+        self.assertIn('[[ ! -s "$img.md5" ]]', code,
+                      "no .md5 check beside a local rootfs: the install would "
+                      "refuse it three steps later instead of saying so now")
+
+    def test_a_local_rootfs_archive_is_verified_before_anything_is_written(self):
+        """`--alarm <file>` used to accept ANY file: `ARCHIVE=$ALARM_SOURCE;
+        ROOTFS_READY=1; return 0`. No size, no md5, no signature. A truncated
+        copy was written to the stick and only failed during the extraction,
+        with a bsdtar error that named no cause."""
+        script = (self.VENDOR / "install/install-usb.sh").read_text()
+        fn = script[script.index("get_rootfs() {"):]
+        fn = fn[:fn.index("\n}\n")]
+        local_branch = fn[:fn.index("ARCHIVE=\"$DL_DIR/$ROOTFS_NAME\"")]
+        self.assertIn("md5_of", local_branch,
+                      "a local archive is accepted without a checksum")
+        self.assertIn("md5_expected", local_branch)
+        # An empty file is caught by name, not by bsdtar hours later.
+        self.assertIn("! -s \"$ARCHIVE\"", local_branch)
+        # It must REFUSE, not warn.
+        self.assertIn("die ", local_branch)
+        # And a signature, when there is one beside the archive, must be checked.
+        self.assertIn("verify_signature", local_branch)
 
     def test_the_package_databases_are_not_refetched_on_every_retry(self):
         """There are several `pacman -Sy`-family calls in one run, and a second

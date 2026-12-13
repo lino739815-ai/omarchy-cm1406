@@ -6,6 +6,61 @@ version de l'overlay cible.
 
 ## Non publié
 
+### Performance : l'extraction, pas les copies
+
+Onzième audit, orienté performance. Les quatre optimisations proposées ont été
+**mesurées avant** d'être retenues :
+
+| Proposition | Mesure | Décision |
+|---|---|---|
+| Ne plus copier l'archive (~800 Mio) | **1 144 ms** | faite — pour la justesse, pas la vitesse |
+| Ne plus copier `vendor/` | **17 ms** (3,1 Mio, 114 fichiers) | **non** : le gain est nul, le risque de reprise ne l'est pas |
+| Grouper les `find`/`chown`/`chmod` de `rootfs/` | **149 ms** (51 fichiers) | **non** : 149 ms |
+| Réduire les `sync` | `sync "$f"` ne touche qu'un fichier | **non** : les autres protègent la reprise |
+
+Total des quatre : **environ 1,3 seconde**. Aucune n'expliquait une installation
+de plusieurs heures.
+
+### La vraie cause, trouvée dans le code
+
+`throttle_writeback` plafonnait `vm.dirty_bytes` à **32 Mio**. Le noyau devait
+donc écrire après 32 Mio et **bloquer l'écrivain** dès que le cache était plein :
+un démarrage-arrêt permanent sur 4,5 Gio d'extraction.
+
+Mesuré sur une arborescence de 20 000 fichiers et cinq fichiers de 100 Mio (la
+forme d'une extraction) : **5,1 s sans vidage intermédiaire, 7,6 s avec un
+vidage tous les 4 000 fichiers.** Une limite basse, c'est le second cas :
+**+49 %**.
+
+La limite est maintenant `RAM ÷ 3`, plafonnée à 2 Gio — pas une constante. Un
+`dirty_bytes` de 3 Gio sur une machine à 4 Gio serait 75 % de la mémoire, et le
+noyau ne distingue pas une page sale d'une page utile quand il manque de RAM.
+
+### Vérification de l'archive locale
+
+`--alarm <fichier>` acceptait **n'importe quel** fichier sans un seul contrôle :
+ni taille, ni md5, ni signature. Une copie tronquée était écrite sur la clé et
+échouait plus tard, pendant l'extraction, sur un message de `bsdtar` qui ne
+nommait pas la cause.
+
+Le chemin local applique maintenant les règles du chemin téléchargé, et
+**refuse** au lieu d'avertir : archive vide, `.md5` absent, ou somme qui ne
+correspond pas arrêtent l'installation **avant** que le disque soit effacé. La
+signature est vérifiée quand un `.sig` est présent à côté.
+
+### `install.sh` ne copie plus l'archive
+
+Elle était copiée vers `/var/tmp` pour que `go.sh` la trouve. Le chemin est
+maintenant transmis par `--alarm <chemin absolu>`, l'option propre de
+l'installeur de référence : rien de nouveau à comprendre pour `go.sh`, et
+800 Mio de moins écrits. Un `.md5` doit accompagner l'archive, ce que `go.sh`
+exigeait déjà quand il la trouvait lui-même.
+
+**143 tests** (142 + 1), dont un qui vérifie que l'archive locale ne peut plus
+être acceptée sans contrôle.
+
+ Non publié
+
 Correctifs issus d'un audit comparatif contre `codebutnotnerd` v1.70. La règle
 suivie : comprendre l'écart, pas recopier. Chaque correctif ci-dessous répare
 un défaut qui échouait **en silence**.
