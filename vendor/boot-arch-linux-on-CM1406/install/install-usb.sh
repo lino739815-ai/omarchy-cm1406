@@ -491,11 +491,18 @@ get_rootfs() {
   if [[ -n "$ALARM_SOURCE" && "$ALARM_SOURCE" != http* ]]; then
     [[ -f "$ALARM_SOURCE" ]] || die "Arch Linux ARM archive not found: $ALARM_SOURCE"
     ARCHIVE="$ALARM_SOURCE"
-    # A local archive used to be accepted with NO check at all: no size, no
-    # md5, no signature. It jumped straight to ROOTFS_READY=1. A truncated
-    # copy - an interrupted `cp`, a partial download renamed by hand - was
-    # written to the stick and only failed later, during the extraction, with
-    # a bsdtar error that says nothing about the real cause.
+    # What this branch adds: a SIZE test and an early md5.
+    #
+    # The md5 was already verified, and so was the signature - not here, but
+    # in the global block right after get_rootfs(), 317 lines before the first
+    # `wipe_old_signatures`. Saying otherwise would be wrong, and it was wrong
+    # in an earlier version of this comment; measuring it is what corrected it.
+    #
+    # What that block cannot catch is an archive that is EMPTY or truncated
+    # with a .md5 that agrees with it: the md5 of an empty file is a valid,
+    # matching d41d8cd98f00b204e9800998ecf8427e. So the size is tested here,
+    # and the failure is named here rather than surfacing as a bsdtar error
+    # hours later. Cheap, and it closes the one hole the checksum leaves.
     #
     # The rules here are the ones the download path already applies, and the
     # failure is a refusal, not a warning: an unverified archive must not be
