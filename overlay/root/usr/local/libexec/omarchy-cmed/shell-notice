@@ -7,15 +7,29 @@
 # desktop has its own first-boot notification.
 set -u
 
+STATE_DIR=/var/lib/omarchy-cmed
+
 if ! command -v Hyprland >/dev/null 2>&1 && [[ ! -x /usr/bin/Hyprland ]]; then
   echo "------------------------------------------------------------------------"
-  echo " No graphical desktop is installed on this stick: Omarchy's package"
-  echo " graph (hyprland -> hyprgraphics) could not be resolved when it was built."
+  echo " This stick has no desktop yet: that is what it was built with."
   echo ""
-  echo "   Install it now :  sudo install-graphic.sh"
-  echo "   Why not        :  omarchy-cmed why"
+  echo " A stick is 4.5 GiB of files written through USB. Adding a desktop to"
+  echo " that means 181 more packages and 3-4 GiB over the network - doing it"
+  echo " while building the stick would double the wait, and would lose the"
+  echo " whole download if ChromeOS rebooted or the Wi-Fi dropped."
   echo ""
-  echo " It downloads up to 4 GiB and the terminal keeps working throughout."
+  echo " So the desktop is installed here, from the stick, on this machine:"
+  echo ""
+  echo "   sudo omarchy-cmed install"
+  echo ""
+  echo " It needs Wi-Fi first:   sudo tarkin-wifi \"NetworkName\""
+  echo " It resumes if it stops. The terminal keeps working throughout."
+  echo ""
+  if [[ -e "$STATE_DIR/desktop.failed" ]]; then
+    echo " The last attempt did not finish:"
+    sed 's/^/   /' "$STATE_DIR/desktop.failed" 2>/dev/null
+    echo ""
+  fi
   echo "------------------------------------------------------------------------"
 elif ! systemctl is-enabled --quiet omarchy-desktop@alarm.service 2>/dev/null; then
   echo "------------------------------------------------------------------------"

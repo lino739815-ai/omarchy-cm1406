@@ -4,6 +4,32 @@ Les versions suivent le dépôt (`VERSION`), pas Omarchy ni l'installeur de base
 `versions.env` dit quel Omarchy et quel `boot-arch-linux-on-CM1406` chaque
 version de l'overlay cible.
 
+## Non publié — la clé ne fabrique plus le bureau, elle le porte
+
+Décision d'architecture, après la comparaison avec le projet de référence : il
+installe **10 paquets** pendant la fabrication de la clé et **copie** ses scripts
+de bureau dessus ; nous en installions **181**, en plein milieu de l'écriture de
+la clé.
+
+- **L'installeur ne lance plus `install-omarchy.sh`.** Il copie la charge utile
+  sur la clé (`/var/lib/omarchy-cmed/payload`) et s'arrête là. C'était la
+  dépense : 181 paquets, 3-4 Gio par le réseau, écrits sur l'USB pendant qu'on
+  écrivait déjà 4,5 Gio dessus — et perdus si ChromeOS redémarrait.
+- **`omarchy-cmed install`** fait le travail depuis la clé, sur la machine.
+  Elle vérifie le réseau avant de commencer, chronomètre ses étapes, refuse de
+  dire « réussi » si Hyprland est absent, et **reprend** si elle s'interrompt.
+  `omarchy-cmed desktop` reste, comme alias historique.
+- **Le premier démarrage automatique n'est plus armé.** Il lançait la même chose
+  en silence derrière un écran de boot ; une panne y ressemblait à une machine
+  morte. Rien ne se lance plus sans que l'utilisateur le demande.
+- **Une clé sans bureau n'est plus un échec.** La branche qui faisait
+  `PKG_OK=0` quand `omarchy-desktop@` manquait faisait sortir l'installeur en
+  erreur, avec « les paquets n'ont pas pu être installés » — faux, et inquiétant.
+- **Le panneau de connexion est enfin installé.** `shell-notice` était écrit
+  depuis des tours et **jamais copié** sur la clé (`grep -c` valait 0 dans
+  l'étape qui installe les fichiers) : une clé sans bureau démarrait sur une
+  invite nue, sans rien à lire.
+
 ## Non publié — l'installeur dit enfin où passe le temps
 
 Question posée dix-huit fois : « ça prend toujours beaucoup trop de temps ».

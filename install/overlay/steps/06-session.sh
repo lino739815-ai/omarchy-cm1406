@@ -43,6 +43,11 @@ inst usr/local/bin/cmed-omarchy-session 755
 inst usr/local/bin/omarchy-cmed 755
 inst usr/local/bin/omarchy-cmed-first-boot 755
 inst usr/local/libexec/omarchy-cmed/cmed-cpu-boost 755
+# The panel every login shell prints. It was written for this project and never
+# installed: `grep -c shell-notice 06-session.sh` was 0, so a stick with no
+# desktop booted to a bare prompt with nothing to read. That is the one place a
+# user looks, so it is installed now, and 04-skel.sh already sources it.
+inst usr/local/libexec/omarchy-cmed/shell-notice 644
 inst usr/local/libexec/omarchy-cmed/console 755
 inst usr/local/libexec/omarchy-cmed/boot-good 755
 inst usr/local/bin/cmed-install-emmc 755

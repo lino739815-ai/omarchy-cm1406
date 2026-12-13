@@ -628,17 +628,26 @@ class VendoredInstaller(unittest.TestCase):
         self.assertEqual(text.count("omarchy-cmed: the ONLY change"), 1)
         self.assertEqual(text.count("omarchy-cmed: the second (and last) change"), 1)
         # 2 at first (the payload swap and the session), 3 since the shell
-        # notice that tells the user how to get the desktop. This number is a
-        # guard: it counts the places this fork changes the vendored installer,
-        # so a change of that count must be deliberate.
-        self.assertEqual(text.count("omarchy-cmed:"), 3, "unexpected extra fork marker")
+        # notice, 5 since the desktop moved to the stick: the payload block was
+        # rewritten (no more in_chroot install), and the automatic first-boot
+        # setup was disarmed. This number is a guard: it counts the places this
+        # fork changes the vendored installer, so a change of that count must be
+        # deliberate - and it was, in both cases.
+        self.assertEqual(text.count("omarchy-cmed:"), 5, "unexpected extra fork marker")
 
     def test_the_chroot_paths_are_fixed(self):
         """in_chroot runs `env -i`, so a payload passed by variable would be
         invisible inside the target. Everything must be a file at a path."""
         boot = (self.VENDOR / "install/install-usb.sh").read_text()
-        self.assertIn("/var/tmp/omarchy-cmed-payload/install-omarchy.sh", boot)
-        self.assertIn("/var/tmp/omarchy-cmed-payload/20-session.sh", boot)
+        # The payload is COPIED onto the stick, not executed through the
+        # chroot: the desktop is installed later, on the stick, by
+        # `omarchy-cmed install`. Both destinations are asserted because both
+        # are read: /var/lib is the durable one the command uses, /var/tmp is
+        # what install-usb.sh itself checks later in the same run.
+        self.assertIn("/var/lib/omarchy-cmed/payload", boot)
+        self.assertNotIn("in_chroot /bin/bash /var/tmp/omarchy-cmed-payload/install-omarchy.sh", boot,
+                         "the desktop is being installed during the stick build again")
+        self.assertIn("$MNT/var/lib/omarchy-cmed/payload/20-session.sh", boot)
         self.assertIn("omarchy-cmed-payload", (REPO / "install.sh").read_text())
         payload = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
         for var in ("OMARCHY_LISTS", "OMARCHY_TEMPLATES", "OMARCHY_CMED_PACKAGES"):
@@ -1235,11 +1244,114 @@ class VendoredInstaller(unittest.TestCase):
         self.assertIn("install-omarchy.sh", script)
         self.assertIn("omarchy-cmed display desktop", script)
 
-        # And the console must say so, in the first shell the user opens.
+        # And the command the panel now tells the user to type must exist, be
+        # wired, and be the one that does the work - not a second, divergent
+        # path. install-graphic.sh stays as the older entry point.
+        cmd = (REPO / "overlay/root/usr/local/bin/omarchy-cmed").read_text()
+        self.assertIn("cmd_install() {", cmd)
+        self.assertIn("install) cmd_install", cmd,
+                      "`omarchy-cmed install` is not wired to anything")
+        # The panel and the installer must agree on the command name, or the
+        # stick tells the user something that does not exist.
         notice = (REPO / "overlay/root/usr/local/libexec/omarchy-cmed/shell-notice").read_text()
-        self.assertIn("install-graphic.sh", notice)
+        self.assertIn("omarchy-cmed install", notice)
+
+        # And the console must say so, in the first shell the user opens. The
+        # command it names is `omarchy-cmed install` now: install-graphic.sh is
+        # kept as an older entry point, but it is no longer what the panel says.
+        notice = (REPO / "overlay/root/usr/local/libexec/omarchy-cmed/shell-notice").read_text()
+        self.assertIn("omarchy-cmed install", notice)
+        # The reference project's notice is replaced, not left to say that the
+        # missing desktop is an error - on this design it is the starting state.
+        self.assertNotIn("could not be resolved", notice)
         usb = (self.VENDOR / "install/install-usb.sh").read_text()
         self.assertIn("omarchy-cmed/shell-notice", usb)
+
+    def test_the_desktop_is_not_installed_while_the_stick_is_built(self):
+        """The architecture decided after eighteen rounds of "too long".
+
+        A stick is 4.5 GiB written through USB. Adding the desktop to that means
+        181 more packages and 3-4 GiB over the network, in the middle of
+        building the stick - which doubles the wait, and loses the whole
+        download if ChromeOS reboots or the Wi-Fi drops. The reference project
+        does not do it either: it copies its desktop scripts and stops.
+
+        So the installer must COPY the payload and never RUN it. The desktop is
+        installed from the stick, on the machine, when the user asks."""
+        boot = (self.VENDOR / "install/install-usb.sh").read_text()
+
+        # The old shape, which must not come back: running the whole Omarchy
+        # install through the chroot, during the stick build.
+        self.assertNotIn("in_chroot /bin/bash /var/tmp/omarchy-cmed-payload/install-omarchy.sh",
+                         boot, "the desktop is installed during the stick build again")
+        self.assertNotIn("in_chroot /bin/bash /var/lib/omarchy-cmed/payload/install-omarchy.sh",
+                         boot, "the desktop is installed during the stick build again")
+
+        # It is copied, to the durable location the command reads.
+        self.assertIn('cp -a "$OMARCHY_PAYLOAD_SRC" "$MNT/var/lib/omarchy-cmed/payload"', boot)
+
+        # And nothing runs the desktop behind the user's back on first boot.
+        # Hidden work is what made a failed install look like a dead machine.
+        self.assertIn("if false && (( DESKTOP )) && (( PKG_OK ))", boot,
+                      "the automatic first-boot setup is armed again: it runs unseen")
+
+        # The automatic setup must not be armed by writing its marker either.
+        after = boot[boot.index("if false && (( DESKTOP ))"):]
+        firstboot_writes = after[:after.index("else")].count("firstboot.pending")
+        self.assertEqual(firstboot_writes, 1,
+                         "the marker file is still written even though the unit is not armed")
+
+    def test_a_missing_desktop_is_not_a_failed_stick(self):
+        """`PKG_OK=0` used to be set when omarchy-desktop@ was absent.
+
+        That was right when the installer installed the desktop. It is wrong
+        now: a stick built with no desktop is the NORMAL result, and marking it
+        as a package failure made the installer exit 1 after doing all its work,
+        with a message saying the packages "could NOT all be installed" - which
+        is false, alarming, and sends the user looking for a network problem
+        that does not exist."""
+        boot = (self.VENDOR / "install/install-usb.sh").read_text()
+        start = boot.index('if [[ -f "$MNT/var/lib/omarchy-cmed/payload/20-session.sh" ]]; then')
+        block = boot[start:boot.index("\nfi", start)]
+        # Executable lines only: the comment above quotes `PKG_OK=0` to explain
+        # why it must not be there, and matching it would fail on healthy code.
+        code = "\n".join(l for l in block.splitlines()
+                         if not l.lstrip().startswith("#"))
+        self.assertNotIn("PKG_OK=0", code,
+                         "a stick without a desktop is marked as a package failure")
+        # And it must still say what to do about it.
+        self.assertIn("omarchy-cmed install", block)
+
+    def test_the_install_command_resumes_and_survives_failure(self):
+        """It runs on Wi-Fi, for 20-60 minutes, on a machine with no other way
+        in. Three properties, each one a way this can hurt the user:
+
+          - a dropped connection must not force a restart from zero;
+          - failure must leave the terminal working (it is a separate session);
+          - and it must not claim success when Hyprland is absent."""
+        cmd = (REPO / "overlay/root/usr/local/bin/omarchy-cmed").read_text()
+        fn = cmd[cmd.index("cmd_install() {"):cmd.index("cmd_desktop() {")]
+
+        # Resumable: re-running is safe and says so.
+        self.assertIn("resumes", fn.lower())
+        # It refuses to start with no network, and explains the fix, rather than
+        # letting pacman fail with a repository error that reads like a bug.
+        self.assertIn("pkgs.omarchy.org", fn)
+        self.assertIn("tarkin-wifi", fn)
+        # It checks the real outcome (a compositor exists), not the exit code.
+        self.assertIn("command -v Hyprland", fn)
+        self.assertIn("die", fn[:fn.index("command -v Hyprland")] + fn[fn.index("command -v Hyprland"):])
+        # The GPU comes before the desktop that needs it, as in the installer.
+        # Compare the CALLS: "install-omarchy.sh" is also named in the header
+        # comment above the function, so a plain index search compares the
+        # wrong two positions.
+        self.assertLess(fn.index('bash "$hypr" --gpu-only'), fn.index('bash "$payload/install-omarchy.sh"'),
+                        "Hyprland is installed before the driver it needs")
+        # Failure leaves a note the next login shows, instead of a scroll buffer.
+        self.assertIn("desktop.failed", fn)
+        self.assertIn("desktop.failed", (
+            REPO / "overlay/root/usr/local/libexec/omarchy-cmed/shell-notice").read_text(),
+            "the failure note is written but never shown")
 
     def test_the_long_extraction_says_that_it_is_moving(self):
         """Tenth run: 30 minutes on "Extracting the Arch Linux ARM rootfs..."
@@ -1673,6 +1785,11 @@ class VendoredInstaller(unittest.TestCase):
         must be kept somewhere permanent (/var/tmp is cleaned by systemd after
         30 days, and "install the desktop later" is exactly that)."""
         cmd = (REPO / "overlay/root/usr/local/bin/omarchy-cmed").read_text()
+        # `install` is now the primary command - it is what the panel, the
+        # final installer message and the docs all name - and `desktop` is kept
+        # because it is in older documentation and in the reference project.
+        self.assertIn("cmd_install", cmd)
+        self.assertIn("install) cmd_install", cmd)
         self.assertIn("cmd_desktop", cmd)
         self.assertIn("desktop) cmd_desktop", cmd)
         # It reuses the payload rather than reinventing the package set.
