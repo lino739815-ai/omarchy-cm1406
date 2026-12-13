@@ -84,10 +84,22 @@ in_chroot() {
     done
     mount --rbind /sys "$M/sys";  mount -o remount,bind,ro "$M/sys" 2>/dev/null || true
     mount --rbind /dev "$M/dev"
+    # The package store, mounted where pacman keeps its downloads.
+    #
+    # This is what makes the SECOND install skip every package the first one
+    # fetched - the store is on the ChromeOS side, so a reformat of the stick
+    # cannot destroy it.
+    #
+    # An explicit CacheDir is also set in the pacman.conf of the target, at
+    # this same path. Without it pacman extracts every package it downloads, so
+    # each byte is written to the stick TWICE: once as the .pkg.tar.zst, once as
+    # the files inside it. At USB 2 write speed that is the difference between a
+    # 2 GiB download costing 2 GiB of writing and costing 4 GiB of it.
+    #
     # A package cache that outlives the stick.
     #
     # Where it must NOT live: on the stick itself. /var/cache/pacman/pkg is on
-    # partition 2, and `--fresh` runs mkfs.ext4 on partition 2 - so a cache on
+    # partition 2, and a fresh install runs mkfs.ext4 on partition 2 - a cache on
     # the stick is wiped by the very next install. It would only ever help a
     # repair run on the same stick, which is the case that happens least.
     #
@@ -796,6 +808,32 @@ reread_table() {
   fi
   settle
 }
+# Mount the target for WRITING IT, not for surviving a power cut.
+#
+# Why this matters more than it looks: the extraction creates ~40 000 files
+# (30 000 in the rootfs, the rest from packages), and the kernel mounts ext4 with
+# its defaults - relatime, data=ordered, barrier=1. Under those defaults a
+# metadata transaction is ordered and issued behind a cache flush, per commit,
+# on a device whose write latency is the bottleneck. That is the "many small
+# files" penalty, and it is the single biggest difference between writing an ISO
+# (one big file, sequential) and writing a distribution (thousands of inodes).
+#
+# For this window the trade is clearly worth it: the stick holds nothing of
+# value until this installer has finished writing it, and it is written once and
+# then only read. Crash consistency buys nothing here and costs a lot.
+#
+# FreeBSD's own pkg installer goes further and uses -o sync on USB; this goes the
+# other way on purpose - barriers are the cost, not the guarantee.
+#
+# If the kernel refuses an option, the mount is retried with the defaults, so a
+# picky kernel can never make this fatal.
+mount_target() {
+  local part="$1" mnt="$2"
+  mount -o noatime,nobarrier,data=writeback "$part" "$mnt" 2>/dev/null && return 0
+  echo "   [i] the mount options were refused; using the defaults (slower)" >&2
+  mount "$part" "$mnt"
+}
+
 wipe_old_signatures() {
   local name start p
   name="$(basename "$DEV")"
@@ -850,7 +888,7 @@ if (( RESUMING )) && step_done extract; then
   echo "== [resume] Root filesystem already extracted; mounting it."
   release_stick "mounted" "The extracted files on it are kept."
   mkdir -p "$MNT"
-  mount "$part2" "$MNT"
+  mount_target "$part2" "$MNT"
   [[ -f "$STICK_MARK" ]] \
     || die "The progress file says the rootfs was extracted, but $part2 does not carry the marker. Start over without resuming (answer n when asked), which erases the stick again."
 else
@@ -864,7 +902,7 @@ else
       || die "mkfs.ext4 still refuses $part2 and no program, mount, swap or device-mapper was found on it. Unplug the stick, plug it in again without opening the Files app, then run the same command again."
   fi
   mkdir -p "$MNT"
-  mount "$part2" "$MNT"
+  mount_target "$part2" "$MNT"
   avail_kb="$(df -Pk "$MNT" | awk 'NR==2 {print $4}')"
   (( avail_kb >= 3 * 1048576 )) || die "Only $((avail_kb / 1024)) MiB free on the new root filesystem (need 3 GiB). Unplug and replug the stick, then run the installer again."
   echo "== Extracting the Arch Linux ARM rootfs..."

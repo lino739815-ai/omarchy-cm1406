@@ -858,6 +858,30 @@ class VendoredInstaller(unittest.TestCase):
         self.assertIn("log \"$p: retrying without a database refresh", branch)
         self.assertIn('log "$p: refreshing the package database and retrying"', branch)
 
+    def test_the_target_is_mounted_for_writing_not_for_power_loss(self):
+        """The extraction creates ~40 000 files, and the kernel mounts ext4 with
+        relatime, data=ordered and barrier=1: a metadata transaction behind a
+        cache flush, per commit, on a device whose write latency is the
+        bottleneck. That is the many-small-files penalty, and it is the real
+        difference between writing an ISO and writing a distribution.
+
+        The stick holds nothing of value until this installer has finished
+        writing it, so crash consistency buys nothing during that window."""
+        text = (self.VENDOR / "install/install-usb.sh").read_text()
+        # Both mount sites go through the helper: none may use the bare form.
+        self.assertEqual(text.count('mount "$part2" "$MNT"'), 0,
+                         "a mount site still uses the kernel defaults")
+        self.assertIn('mount_target "$part2" "$MNT"', text)
+        self.assertEqual(text.count('mount_target "$part2" "$MNT"'), 2,
+                         "one of the two mount sites was missed")
+        # The helper asks for what matters and falls back safely.
+        block = text[text.index("mount_target() {"):text.index("wipe_old_signatures()")]
+        self.assertIn("noatime", block)
+        self.assertIn("nobarrier", block)
+        self.assertIn("data=writeback", block)
+        self.assertIn("mount \"$part\" \"$mnt\"", block,
+                      "no fallback to the defaults: a picky kernel would be fatal")
+
     def test_the_extraction_is_flushed_once_not_twice(self):
         """A full sync() purges every dirty page on the machine, including the
         page cache of the extraction that is already on the stick. The step used
