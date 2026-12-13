@@ -827,6 +827,36 @@ reread_table() {
 #
 # If the kernel refuses an option, the mount is retried with the defaults, so a
 # picky kernel can never make this fatal.
+# Which port is this stick on, and what does that cost?
+#
+# This is the single largest factor in the duration, and until now the installer
+# said nothing about it: 4.5 GiB plus the packages over a USB 2 link is measured
+# in hours, over USB 3 in tens of minutes. A user cannot fix what they are not
+# told, and "why is this slow" was the whole question.
+#
+# The kernel exposes the negotiated link speed in /sys for every USB device.
+# Read it, say it plainly, and stop there: this installer does not get to choose
+# which port the stick is in.
+usb_port_note() {
+  local speed="" d best=""
+  for d in /sys/block/"$(basename "$DEV")"/device/../speed \
+           /sys/block/"$(basename "$DEV")"/device/speed; do
+    [[ -r "$d" ]] || continue
+    speed="$(cat "$d" 2>/dev/null || true)"
+    [[ "$speed" =~ ^[0-9]+$ ]] && { best="$speed"; break; }
+  done
+  [[ -n "$best" ]] || return 0
+  if (( best <= 480 )); then
+    echo "   [!] This stick is on a USB 2 link (${best} Mbps)."
+    echo "       Writing 4.5 GiB this way is measured in HOURS; the same stick on a"
+    echo "       USB 3 port is measured in tens of minutes. If the machine has a"
+    echo "       blue / SS port, use it: it is the difference between the two."
+  elif (( best >= 5000 )); then
+    echo "   [i] USB 3 link (${best} Mbps): the extraction is limitied by the stick,"
+    echo "       not by the port."
+  fi
+}
+
 mount_target() {
   local part="$1" mnt="$2"
   mount -o noatime,nobarrier,data=writeback "$part" "$mnt" 2>/dev/null && return 0
@@ -905,6 +935,7 @@ else
   mount_target "$part2" "$MNT"
   avail_kb="$(df -Pk "$MNT" | awk 'NR==2 {print $4}')"
   (( avail_kb >= 3 * 1048576 )) || die "Only $((avail_kb / 1024)) MiB free on the new root filesystem (need 3 GiB). Unplug and replug the stick, then run the installer again."
+  usb_port_note
   echo "== Extracting the Arch Linux ARM rootfs..."
   # This is the longest step of the whole install and it used to print exactly
   # one line, then nothing for what can be hours: 4.5 GiB and thirty thousand
@@ -926,6 +957,10 @@ else
   # Background reporter: one line every 15 s, both a count and a size, so a
   # filesystem that is slow on metadata and one slow on bytes are both visible.
   (
+    # Set before the loop, not inside it: with `set -u` an unset variable is an
+    # error, and this is the exact shape of the "line 525: todo: unbound
+    # variable" bug that cost a whole run. Empty means "no previous sample yet".
+    last_used=""
     while :; do
       # df reads the superblock: O(1), no directory walk. The first version of
       # this used `du -sm` and `find | wc -l`, which walk the whole tree every
@@ -934,7 +969,18 @@ else
       # A progress display must not be the reason the thing is slow.
       used="$(df -m "$MNT" 2>/dev/null | awk 'NR==2 {print $3}')"
       free="$(df -m "$MNT" 2>/dev/null | awk 'NR==2 {print $4}')"
-      printf '   ... %s MiB written, %s MiB left on the stick\n' "${used:-?}" "${free:-?}"
+      # A rate, not just a total: "is it stuck?" is answered by MiB/s going to
+      # zero, not by the counter being large. Same reason a download shows a
+      # speed, and the same reason the old file-count reporter was useless - it
+      # could move while the disk was doing nothing.
+      rate=""
+      if [[ -n "${used:-}" && -n "${last_used:-}" ]] && (( last_used > 0 && used > last_used )); then
+        # MiB written since the last sample, over the 15 s interval.
+        # (used - last_used) * 60 / 15 would multiply by four, not divide.
+        rate=" ~$(( (used - last_used) / 15 )) MiB/s"
+      fi
+      [[ -n "${used:-}" ]] && last_used="$used"
+      printf '   ... %s MiB written%s, %s MiB left on the stick\n' "${used:-?}" "$rate" "${free:-?}"
       sleep 15
     done
   ) &

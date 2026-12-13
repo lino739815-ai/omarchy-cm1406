@@ -858,6 +858,41 @@ class VendoredInstaller(unittest.TestCase):
         self.assertIn("log \"$p: retrying without a database refresh", branch)
         self.assertIn('log "$p: refreshing the package database and retrying"', branch)
 
+    def test_the_installer_says_which_usb_port_is_in_use(self):
+        """The single largest factor in the duration, and the installer used to
+        say nothing about it: 4.5 GiB over USB 2 is measured in hours, over
+        USB 3 in tens of minutes. A user cannot fix what they are not told."""
+        text = (self.VENDOR / "install/install-usb.sh").read_text()
+        self.assertIn("usb_port_note() {", text)
+        self.assertIn("/sys/block/", text)
+        self.assertIn("HOURS", text)
+        # It must be called before the extraction starts, not after.
+        self.assertLess(text.index("usb_port_note\n  echo \"== Extracting"),
+                        text.index("bsdtar -xpf"))
+        # And it must say nothing rather than lie when the speed is unreadable.
+        block = text[text.index("usb_port_note() {"):text.index("mount_target() {")]
+        self.assertIn('[[ -n "$best" ]] || return 0', block)
+
+    def test_the_progress_line_shows_a_rate_and_does_not_crash_on_set_u(self):
+        """`is it stuck?` is answered by MiB/s going to zero, not by a large
+        total. And the accumulator has to exist before the loop: an unset
+        variable under `set -u` is a fatal error - the exact shape of the
+        "line 525: todo: unbound variable" bug that cost a whole run."""
+        text = (self.VENDOR / "install/install-usb.sh").read_text()
+        # The rate is a division by the interval, not a multiplication.
+        self.assertIn("(used - last_used) / 15", text)
+        # Check executable lines only: the comment above quotes the wrong
+        # formula on purpose, to say what it used to be.
+        code = "\n".join(l for l in text.splitlines()
+                         if not l.lstrip().startswith("#"))
+        self.assertNotIn("(used - last_used) * 60 / 15", code,
+                         "the rate multiplies by four instead of dividing")
+        # Initialised before the loop that reads it.
+        self.assertIn('last_used=""', text)
+        loop = text[text.index('    while :; do'):text.index("bsdtar -xpf")]
+        self.assertLess(text.index('last_used=""'), text.index("bsdtar -xpf"))
+        self.assertIn("${last_used:-}", loop)
+
     def test_the_target_is_mounted_for_writing_not_for_power_loss(self):
         """The extraction creates ~40 000 files, and the kernel mounts ext4 with
         relatime, data=ordered and barrier=1: a metadata transaction behind a
@@ -1086,7 +1121,10 @@ class VendoredInstaller(unittest.TestCase):
         thing that actually destroys the install."""
         usb = (self.VENDOR / "install/install-usb.sh").read_text()
         start = usb.index("== Extracting the Arch Linux ARM rootfs")
-        block = usb[start:start + 3000]
+        # Anchor on the code, not on a character count: the reporter, the USB
+        # port note and the extraction call are not a fixed distance apart, and
+        # a fixed window silently truncated the assertions below.
+        block = usb[start:usb.index("mark_done extract", start)]
 
         # Something must be printed while it runs, and periodically.
         self.assertIn("while :; do", block, "no reporter during the extraction")
