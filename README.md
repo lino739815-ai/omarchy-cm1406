@@ -101,18 +101,34 @@ pour ce noyau. La veille est ce que le noyau ChromeOS sait faire.
 Sur le Chromebook, en mode développeur. Pas de SSH : tout se passe dans le shell
 VT2 de ChromeOS.
 
-1. Téléchargez la version publiée (l'archive de la release) dans les
-   téléchargements de ChromeOS.
+1. Récupérez le projet dans les téléchargements de ChromeOS : soit l'archive
+   d'une release si la page Releases en propose une, soit le tag voulu, qui
+   contient tout le nécessaire :
+
+   ```sh
+   curl -L -o ~/MyFiles/Downloads/omarchy-cm1406.tar.gz \
+     https://codeload.github.com/lino739815-ai/omarchy-cm1406/tar.gz/refs/tags/v0.1.0
+   ```
+
 2. `Ctrl+Alt+T`, tapez `shell`, puis `Ctrl+Alt+Actualiser` (⟳), connectez-vous
    en `chronos`.
-3. Décompressez et lancez :
+3. Construisez l'archive de release :
 
    ```sh
    cd /var/tmp
-   bsdtar -xf ~/MyFiles/Downloads/omarchy-cm1406-v<version>.tar.gz
+   bsdtar -xf ~/MyFiles/Downloads/omarchy-cm1406.tar.gz
+   cd omarchy-cm1406-*/
+   bash scripts/build-overlay.sh      # produit dist/omarchy-cm1406-v<version>.tar.gz
+   ```
+
+4. Décompressez-la et lancez l'installation :
+
+   ```sh
+   cd /var/tmp
+   bsdtar -xf omarchy-cm1406-*/dist/omarchy-cm1406-v<version>.tar.gz
    cd omarchy-cm1406-v<version>
    sudo bash install.sh --dry-run            # facultatif : le plan complet
-   sudo bash install.sh --fresh /dev/sda     # clé vierge, EFFACÉE, puis Omarchy
+   sudo bash install.sh --fresh /dev/sda     # clé vierge, EFFACÉE
    ```
 
    Une clé déjà fabriquée par `boot-arch-linux-on-CM1406` n'a pas besoin de
