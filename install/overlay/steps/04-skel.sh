@@ -78,10 +78,20 @@ if ((!CMED_DRY_RUN)); then
         "$MNT/var/lib/tarkin/firstboot.failed" \
         "$MNT/var/lib/tarkin/firstboot.attempts" \
         "$MNT/var/lib/tarkin/firstboot.reason"
-  # Its shell notice prints on every terminal; Omarchy's own startup messages
-  # replace it.
-  if [[ -f "$HOME_DIR/.bashrc" ]] && grep -qs 'tarkin/shell-notice' "$HOME_DIR/.bashrc"; then
-    sed -i '\#tarkin/shell-notice#d' "$HOME_DIR/.bashrc"
+  # The reference project's notice is replaced, not removed.
+  #
+  # It said "no desktop: Omarchy's package graph could not be resolved", which
+  # described a failure. On this design a stick with no desktop is the normal
+  # state, and the honest message is the command that adds one. The old line
+  # goes, and ours is installed in its place - once, guarded, so re-running the
+  # overlay cannot stack two copies in .bashrc.
+  if [[ -f "$HOME_DIR/.bashrc" ]]; then
+    grep -qs 'tarkin/shell-notice' "$HOME_DIR/.bashrc" && \
+      sed -i '\#tarkin/shell-notice#d' "$HOME_DIR/.bashrc"
+    if ! grep -qs 'omarchy-cmed/shell-notice' "$HOME_DIR/.bashrc"; then
+      printf '\n# Omarchy CM1406: what this stick still needs, if anything\n[ -r /usr/local/libexec/omarchy-cmed/shell-notice ] && . /usr/local/libexec/omarchy-cmed/shell-notice\n' \
+        >> "$HOME_DIR/.bashrc"
+    fi
   fi
 fi
 

@@ -125,6 +125,32 @@ VT2 de ChromeOS.
 4. Redémarrez avec la clé branchée, appuyez sur **Ctrl+U** à l'écran
    « OS verification is OFF ».
 
+5. La clé démarre sur un **terminal**. Le bureau s'installe **depuis la clé**,
+   quand vous le décidez :
+
+   ```sh
+   sudo tarkin-wifi "NomDuRéseau"     # le Wi-Fi d'abord : c'est un téléchargement
+   sudo omarchy-cmed install          # 3-4 Gio, 20 à 60 minutes
+   ```
+
+   Le terminal reste utilisable pendant toute l'installation, et la commande
+   **reprend** si elle s'interrompt. Rien ne se lance tout seul au démarrage.
+
+### La clé ne contient pas le bureau, et c'est voulu
+
+Une clé, c'est 4,5 Gio de fichiers écrits à travers l'USB. Y ajouter le bureau,
+c'est 181 paquets de plus et 3-4 Gio par le réseau : **fait pendant la
+fabrication de la clé, cela double l'attente** — et si ChromeOS redémarre ou que
+le Wi-Fi tombe, tout le téléchargement est perdu avec.
+
+C'est aussi ce que fait le projet de référence : il copie ses scripts de bureau
+sur la clé et s'arrête là.
+
+Donc la fabrication ne pose que le système bootable, et le bureau s'installe
+ensuite, sur la machine qui va s'en servir. Ce n'est pas une dégradation : c'est
+la même chose, faite au bon endroit — avec la machine qui n'a plus ChromeOS pour
+interrompre le travail.
+
 ### Combien de temps, et pourquoi c'est long
 
 | Étape | Durée | Ce qui la raccourcit |
@@ -132,7 +158,7 @@ VT2 de ChromeOS.
 | Racine Arch Linux ARM (~800 Mo) | 5–15 min | **évitée** si le fichier est à côté de l'archive |
 | **Extraction sur la clé (4,5 Go, ~30 000 fichiers)** | **25 min en USB 3, jusqu'à 2 h en USB 2** | rien : c'est de l'écriture USB pure |
 | `pacman -Syu` (mise à jour complète de la racine) | 10–30 min | **évitée** à partir de la 2ᵉ installation (cache) |
-| Paquets d'Omarchy (181 + dépendances) | 10–40 min selon le Wi-Fi | **évitée** à partir de la 2ᵉ installation (cache) |
+| ~~Paquets d'Omarchy (181 + dépendances)~~ | **plus pendant la fabrication** | faite depuis la clé : `sudo omarchy-cmed install` |
 
 Quatre choses ont été retirées du chemin critique et ne coûtent plus rien : le
 compteur qui parcourait les 30 000 fichiers toutes les 15 secondes (480 parcours

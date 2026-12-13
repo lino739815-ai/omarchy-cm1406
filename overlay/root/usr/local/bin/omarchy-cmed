@@ -2,9 +2,11 @@
 # omarchy-cmed: the CM1406's own switchboard, the counterpart of the base
 # installer's tarkin-display / tarkin-diag / tarkin-update.
 #
+#   omarchy-cmed install          install Omarchy on this stick. THE main command:
+#                                 the stick ships with no desktop, this is what
+#                                 puts one on it. Resumable, and safe to repeat.
 #   omarchy-cmed status           what is running, on which kernel, with which GPU
-#   omarchy-cmed desktop          install Omarchy on this stick, now, without
-#                                 rebuilding it (it boots the console meanwhile)
+#   omarchy-cmed desktop          same as install (kept: it is in older docs)
 #   omarchy-cmed display [MODE]   show or set the next boot: desktop | console
 #   omarchy-cmed gpu [auto|off]   use the Mali userspace or plain llvmpipe
 #   omarchy-cmed update           pacman -Syu, then the Omarchy update, then the
@@ -406,6 +408,147 @@ cmd_payload() {
 # It reuses the payload the installer left on the stick, so the package lists
 # and pacman templates are the ones this exact release was built with - not a
 # fresh download that might have moved on.
+# Install Omarchy on this stick.
+#
+# This is the command the whole release now hangs on. The stick is built with no
+# desktop - 181 packages, 3-4 GiB, cannot be done in the middle of writing the
+# stick without doubling the wait - so the desktop is added here, on the machine
+# that will use it, when the user asks.
+#
+# Three things this has to get right, all of them learned the hard way:
+#
+#  1. It resumes. This runs on Wi-Fi, for a long time, and a dropped connection
+#     is normal. install-omarchy.sh is idempotent, so the state is simply "has it
+#     finished", and re-running costs only what is missing.
+#  2. It says what it is doing. The previous first-boot attempt ran the same
+#     work silently behind a service; when it failed, the machine looked dead.
+#     Here the terminal is the interface: pacman's own output, timed steps, and
+#     a log the user can send.
+#  3. It never leaves a machine with nothing. The console keeps working
+#     throughout - that is the whole point of building the stick without a
+#     desktop - so a failure is an inconvenience, not a dead machine.
+#
+# The GPU userspace is part of the desktop, not an extra: Hyprland without the
+# Mali driver comes up on llvmpipe or not at all. It is installed by
+# install-hyprland.sh --gpu-only, which is already on the stick.
+cmd_install() {
+  need_root "$@"
+  local payload="" rc=0 t0 total
+  local marker="$STATE_DIR/desktop.done"
+  local log=/var/log/omarchy-install.log
+
+  for candidate in "$STATE_DIR/payload" /var/tmp/omarchy-cmed-payload; do
+    if [[ -x "$candidate/install-omarchy.sh" ]]; then payload="$candidate"; break; fi
+  done
+  [[ -n "$payload" ]] || die "The installer payload is gone (looked in $STATE_DIR/payload and /var/tmp/omarchy-cmed-payload).
+    It is copied by the USB installer; if it is missing, rebuild the stick: sudo bash install.sh --fresh /dev/sdX"
+
+  if [[ -e "$marker" ]] && command -v Hyprland >/dev/null 2>&1; then
+    say "The desktop is already installed ($(cat "$marker" 2>/dev/null))."
+    say "  Reinstall anyway:  sudo omarchy-cmed install --force"
+    say "  Update it:         sudo omarchy-cmed update"
+    [[ "${1:-}" == --force ]] || return 0
+  fi
+
+  # The network, first, and said plainly. Everything below is a download, and a
+  # pacman that cannot resolve looks exactly like a broken repository.
+  if ! getent hosts pkgs.omarchy.org >/dev/null 2>&1; then
+    say "No network yet (pkgs.omarchy.org does not resolve)."
+    say "  Connect Wi-Fi first:   sudo tarkin-wifi \"NetworkName\""
+    say "  Then run this again.   Nothing has been changed."
+    return 1
+  fi
+
+  t0="$(date +%s)"
+  say "==============================================================="
+  say " Omarchy: installing the desktop on this stick"
+  say ""
+  say " What happens now, and roughly how long:"
+  say "   1. the GPU driver and EGL stack   (local, a few minutes)"
+  say "   2. pacman: 181 packages           (network, 20 to 60 minutes)"
+  say "   3. the session and its config"
+  say ""
+  say " This downloads 3-4 GiB. The terminal keeps working the whole"
+  say " time, and if it stops you can run the same command again - it"
+  say " resumes and only does what is missing."
+  say ""
+  say " Full log: $log   (send it if something fails)"
+  say "==============================================================="
+  say ""
+
+  # --- 1. the GPU userspace, before the desktop that needs it ---------------
+  # Same order the installer used, and for the same reason: the Mali driver and
+  # the EGL shim are compiled from source with gcc, and a Hyprland installed on
+  # top of a missing driver is a black screen that looks like a compositor bug.
+  local hypr="$HOME/install-hyprland.sh"
+  [[ -f "$hypr" ]] || hypr="/home/$(user_name)/install-hyprland.sh"
+  if [[ -x /usr/local/bin/hyprland-mali ]]; then
+    say "== The Mali GPU userspace is already installed."
+  elif [[ -f "$hypr" ]]; then
+    say "== Step 1 of 3: the Mali GPU userspace..."
+    say "   (this compiles a small EGL shim; a few minutes of fan is normal)"
+    if pacman -S --needed --noconfirm --noprogressbar gcc binutils libglvnd libdrm mesa >>"$log" 2>&1 \
+       || ! FORCE_BOARD=1 bash "$hypr" --gpu-only --skip-gpu-test --no-gnome >>"$log" 2>&1; then
+      warn "the Mali GPU userspace could not be installed."
+      warn "  Hyprland will still install, and will draw through llvmpipe: slow, but usable."
+      warn "  The reason is in $log; retry with:  sudo bash ~/install-hyprland.sh --gpu-only"
+    else
+      say "   done: /usr/local/bin/hyprland-mali"
+    fi
+  else
+    warn "$hypr is missing from this stick: no Mali userspace."
+    warn "  Hyprland will draw through llvmpipe (slow but usable)."
+  fi
+
+  # --- 2. the desktop -------------------------------------------------------
+  say ""
+  say "== Step 2 of 3: the desktop (181 packages). This is the long one."
+  say "   pacman's output follows. It is normal for it to scroll for a while."
+  say ""
+  # Not routed into the log here on purpose: this is the step the user asked to
+  # watch. install-omarchy.sh does its own logging to $log AND prints.
+  OMARCHY_DEADLINE=600 bash "$payload/install-omarchy.sh" || rc=$?
+  if (( rc != 0 )); then
+    warn "the installer reported a problem (exit $rc)."
+    warn "  It continues on purpose: what matters is whether a compositor exists."
+  fi
+
+  # --- 3. prove it, and only then call it done ------------------------------
+  say ""
+  say "== Step 3 of 3: checking what is actually installed..."
+  if ! command -v Hyprland >/dev/null 2>&1 && [[ ! -x /usr/bin/Hyprland ]]; then
+    say ""
+    # Leave a note the next login will show. A failure that is only in a scroll
+    # buffer is a failure nobody reads: the user reboots, sees the same
+    # "no desktop" panel, and has no idea anything was attempted.
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    printf 'failed %s (exit %s) - see %s\n' "$(date -u +%FT%TZ)" "$rc" "$log" \
+      > "$STATE_DIR/desktop.failed" 2>/dev/null || true
+    die "Hyprland is NOT installed, so there is no desktop to start.
+    Nothing is broken: this stick still boots to this terminal, which is
+    what it was built to do. The reason is above and in $log.
+    Fix the cause, then run the same command again - it resumes:
+        sudo omarchy-cmed install"
+  fi
+  say "   Hyprland is installed."
+
+  total=$(( $(date +%s) - t0 ))
+  mkdir -p "$STATE_DIR"
+  date -u +%FT%TZ > "$marker"
+  rm -f "$STATE_DIR/desktop.failed"
+  say ""
+  say "==============================================================="
+  say " Omarchy is installed (in $(( total / 60 ))m$(( total % 60 ))s)."
+  say ""
+  say " Next:"
+  say "   sudo reboot        the machine restarts into Omarchy"
+  say ""
+  say " If the screen ever stays black afterwards:"
+  say "   sudo omarchy-cmed display console    (then reboot: terminal)"
+  say "   sudo omarchy-cmed why                (why the desktop stopped)"
+  say "==============================================================="
+}
+
 cmd_desktop() {
   need_root "$@"
   local payload=""
@@ -479,6 +622,7 @@ case "$cmd" in
   doctor) cmd_doctor ;;
   why) cmd_why ;;
   payload) cmd_payload ;;
+  install) cmd_install "$@" ;;
   desktop) cmd_desktop "$@" ;;
   *) die "Usage: omarchy-cmed status|desktop|display|why|gpu|hold|update|doctor|chromeos|omarchy|payload" ;;
 esac

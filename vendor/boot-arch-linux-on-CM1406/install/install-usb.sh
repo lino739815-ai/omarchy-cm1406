@@ -1221,18 +1221,53 @@ else
   # $MNT is a directory on THIS machine (a ChromeOS path), not the stick's root,
   # so the tree has to be copied under $MNT before the chroot can see it. It
   # goes to the target's /var/tmp, which the extract step has just created.
+  # omarchy-cmed: THE decision of this fork, and the reason the stick takes the
+  # time it takes.
+  #
+  # This block used to run install-omarchy.sh HERE, on ChromeOS, through the
+  # chroot: 181 packages downloaded, extracted and written to the stick in the
+  # middle of building the stick. It is what the reference project does not do -
+  # it copies its desktop scripts onto the target and stops - and it is where
+  # the hours went.
+  #
+  # Doing it here was also the wrong place for it, for a reason that has nothing
+  # to do with speed: ChromeOS is the system doing the work. If the Wi-Fi drops,
+  # if the machine sleeps, if the user closes the lid, or if ChromeOS decides to
+  # update and reboot, the desktop install dies with it - and what is left is a
+  # half-written stick that has to be started again from data already erased.
+  #
+  # So the stick now ships WITHOUT a desktop, exactly like the reference
+  # project, and the desktop is installed from the stick, on the machine that
+  # will use it, when the user asks for it:
+  #
+  #     omarchy-cmed install
+  #
+  # That is a manual step on purpose. It is 3-4 GiB over Wi-Fi; starting it
+  # without being asked would hide a long download behind a boot, and the
+  # previous behaviour already showed what happens when a large download runs
+  # where nobody is watching.
+  #
+  # Nothing is lost by not doing it here: install-omarchy.sh is idempotent and
+  # never depended on ChromeOS. The payload is copied now, and runs later on the
+  # stick's own kernel, with the stick's own network - the system it is
+  # configuring. Everything it needs is already there: pacman, the repositories,
+  # and the keystore.
   OMARCHY_PAYLOAD_SRC="/var/tmp/omarchy-cmed-payload"
   if [[ -f "$OMARCHY_PAYLOAD_SRC/install-omarchy.sh" ]]; then
-    echo "== Installing Omarchy into the new rootfs (in place of Arch's desktop packages)..."
-    mkdir -p "$MNT/var/tmp"
-    rm -rf "$MNT/var/tmp/omarchy-cmed-payload"
+    echo "== Staging Omarchy on the stick (the desktop is installed from the stick, not here)..."
+    mkdir -p "$MNT/var/tmp" "$MNT/var/lib/omarchy-cmed"
+    # Two copies, deliberately:
+    #  - /var/lib/omarchy-cmed/payload is the durable one. /var/tmp is cleaned
+    #    by systemd after 30 days, and "install the desktop later" is exactly a
+    #    month-later operation. This is what `omarchy-cmed install` reads.
+    #  - /var/tmp/omarchy-cmed-payload is kept because install-usb.sh itself
+    #    looks there later in this same run (the session guard, below).
+    rm -rf "$MNT/var/lib/omarchy-cmed/payload" "$MNT/var/tmp/omarchy-cmed-payload"
+    cp -a "$OMARCHY_PAYLOAD_SRC" "$MNT/var/lib/omarchy-cmed/payload" \
+      || die "Could not copy the Omarchy payload into the target."
     cp -a "$OMARCHY_PAYLOAD_SRC" "$MNT/var/tmp/omarchy-cmed-payload" \
       || die "Could not copy the Omarchy payload into the target."
-    chmod -R a+rX "$MNT/var/tmp/omarchy-cmed-payload"
-    if ! in_chroot /bin/bash /var/tmp/omarchy-cmed-payload/install-omarchy.sh; then
-      PKG_OK=0
-      echo "[!] The Omarchy install failed (no network, or a repository refused)." >&2
-    fi
+    chmod -R a+rX "$MNT/var/lib/omarchy-cmed/payload" "$MNT/var/tmp/omarchy-cmed-payload"
   else
   in_chroot /bin/bash -c 'pacman-key --init >/dev/null 2>&1 && pacman-key --populate archlinuxarm >/dev/null 2>&1 && pacman -Syu --noconfirm --noprogressbar --needed --ignore linux-aarch64,linux-aarch64-headers wpa_supplicant iw pciutils seatd cage foot foot-terminfo ttf-dejavu sudo nano' \
     || { PKG_OK=0; echo "[!] Package install failed (no network from this shell?)." >&2; }
@@ -1321,32 +1356,46 @@ enable_unit /etc/systemd/system/tarkin-touchpad.service "$WANTS"
 enable_unit /etc/systemd/system/tarkin-console.service "$WANTS"
 enable_unit /etc/systemd/system/tarkin-bootcheck.service "$WANTS"
 enable_unit /etc/systemd/system/tarkin-bootlog.timer "$MNT/etc/systemd/system/timers.target.wants"
-if [[ -f "$MNT/var/tmp/omarchy-cmed-payload/20-session.sh" ]]; then
+if [[ -f "$MNT/var/lib/omarchy-cmed/payload/20-session.sh" ]]; then
   # omarchy-cmed: the second (and last) change to the reference installer.
   #
   # Upstream enables tarkin-console.service here: cage + foot on the panel, a
-  # terminal, no desktop. Omarchy's session takes the display instead, and the
-  # two cannot both own DRM. The console unit is kept, and left out of the
-  # wants directory: it is the recovery path (omarchy-cmed display console), not
-  # the default.
+  # terminal, no desktop. That is now exactly what this stick is - the desktop
+  # is installed later, from the stick - so the console unit stays enabled and
+  # is NOT a fallback any more: it is the intended first screen.
   #
-  # install-omarchy.sh has already run 20-session.sh (it has to: it is the step
-  # that re-holds pacman.conf after Omarchy's setup rewrites it). This call is
-  # the guard: if the package step was skipped or failed, the terminal console
-  # is left enabled and the machine still boots to something usable.
-  if [[ -f "$MNT/etc/systemd/system/omarchy-desktop@.service" ]]; then
-    rm -f "$MNT/etc/systemd/system/multi-user.target.wants/tarkin-console.service"
-    echo "   Omarchy session in place; the terminal console stays available as the recovery mode."
-  else
-    PKG_OK=0
-    echo "[!] The Omarchy session is not installed; the terminal console is left enabled." >&2
-  fi
+  # 20-session.sh has not run yet at this point (it runs when the user installs
+  # the desktop, via `omarchy-cmed install`). It is the step that enables
+  # omarchy-desktop@ and re-holds pacman.conf, so the switch is made there, on
+  # the machine, at the moment the desktop actually exists.
+  #
+  # NOTE, and it matters: PKG_OK must NOT be touched here.
+  #
+  # This branch used to do `PKG_OK=0` when omarchy-desktop@ was absent, and on
+  # this design that is the NORMAL state - a stick built without a desktop. The
+  # result was an installer that did all its work and then exited 1 with
+  # "the packages could NOT all be installed", which is false and alarming. A
+  # missing desktop is not a failed stick; a missing console would be.
+  echo "   No desktop on this stick yet: it boots to this terminal."
+  echo "   Install Omarchy on it with:  sudo omarchy-cmed install"
 fi
 if [[ -f "$WPA_CONF" ]]; then
   enable_unit /usr/lib/systemd/system/wpa_supplicant@.service "$WANTS" wpa_supplicant@wlan0.service
 fi
 
-if (( DESKTOP )) && (( PKG_OK )) && [[ "${ALLOW_NO_PKGS:-0}" != 1 ]]; then
+# omarchy-cmed: the automatic first-boot setup is NOT armed any more.
+#
+# It used to run install-hyprland.sh in the background on the first boot, as
+# alarm, with no one watching: a 20-to-60-minute download behind a boot screen.
+# On this design the desktop is installed on request, in a terminal, by
+# `omarchy-cmed install` - which does the same work (GPU first, then Omarchy) but
+# says so, and can be resumed.
+#
+# The upstream unit and script are left in place and disabled: a user who runs
+# `tarkin-desktop` still gets the reference project's own flow, and nothing here
+# contradicts it. Removing them would mean editing more upstream code than this
+# fork needs to.
+if false && (( DESKTOP )) && (( PKG_OK )) && [[ "${ALLOW_NO_PKGS:-0}" != 1 ]]; then
   if [[ ! -f "$MNT/var/lib/tarkin/firstboot.done" ]]; then
     mkdir -p "$MNT/var/lib/tarkin"
     date -u +%FT%TZ > "$MNT/var/lib/tarkin/firstboot.pending"
@@ -1397,20 +1446,17 @@ WARN
 fi
 mark_done complete
 RESUMABLE=0
-if (( DESKTOP )) && [[ -f "$MNT/var/lib/tarkin/firstboot.pending" && "$WM" == niri ]]; then
-  FIRSTBOOT_TEXT="    Then, by itself (needs Wi-Fi, 20 to 60 minutes): the Mali GPU stack, sound, niri and Vitrum Plus
-    are installed (progress: tail -f /var/log/tarkin-firstboot.log), then the machine restarts once into
-    niri. Do not power off while it works. Other desktop later: tarkin-desktop"
-elif (( DESKTOP )) && [[ -f "$MNT/var/lib/tarkin/firstboot.pending" && "$WM" == hyprland ]]; then
-  FIRSTBOOT_TEXT="    Then, by itself (needs Wi-Fi, 20 to 60 minutes): the Mali GPU stack, sound and Hyprland are
-    installed (progress: tail -f /var/log/tarkin-firstboot.log), then the machine restarts once into
-    Hyprland. Do not power off while it works. Other desktop later: tarkin-desktop"
-elif (( DESKTOP )) && [[ -f "$MNT/var/lib/tarkin/firstboot.pending" ]]; then
-  FIRSTBOOT_TEXT="    Then, by itself (needs Wi-Fi, 20 to 60 minutes): the Mali GPU stack and sound are installed
-    (progress: tail -f /var/log/tarkin-firstboot.log), then the machine restarts once into the terminal.
-    Do not power off while it works. Then choose the desktop: tarkin-desktop (niri + Vitrum Plus, or Hyprland)"
+# The message the user reads last, so it has to describe the machine they are
+# about to get - not the one an earlier design produced.
+if (( DESKTOP )); then
+  FIRSTBOOT_TEXT="    Then install the desktop, from the stick itself:
+      sudo tarkin-wifi \"NetworkName\"       (Wi-Fi first: it is a download)
+      sudo omarchy-cmed install            (3-4 GiB, 20 to 60 minutes)
+
+    Nothing runs by itself: the stick waits at the terminal until you ask.
+    The install resumes if it stops, and the terminal keeps working throughout."
 else
-  FIRSTBOOT_TEXT="    Optional GPU desktop (Wi-Fi first): tarkin-desktop"
+  FIRSTBOOT_TEXT="    Optional GPU desktop (Wi-Fi first): sudo omarchy-cmed install"
 fi
 # The breakdown, last thing before the banner: the terminal the user is looking
 # at when the run ends is the one place these numbers will actually be read.
