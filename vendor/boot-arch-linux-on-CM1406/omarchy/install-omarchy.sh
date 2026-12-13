@@ -587,8 +587,85 @@ fi
 # cannot always be satisfied, while Hyprland itself installs from Omarchy's
 # aarch64 repository. Asking for the compositor explicitly means a stick whose
 # `omarchy` transaction failed still has a compositor - and therefore a desktop.
+# Does this Hyprland match the hyprgraphics that ALARM publishes?
+#
+# This is the answer to a question that looked unanswerable for four runs.
+# Verified on archlinuxarm.org, 2026-12-09:
+#
+#   huprgraphics 0.8.0-1  Provides: libhyprgraphics.so=7-64
+#   hyprland     0.57.2-4 built  2026-12-09
+#
+# The stick reports hyprland asking for libhyprgraphics.so=6-64. ALARM has
+# never published a 6: it ships the 7. So the Hyprland on the stick did NOT
+# come from Arch Linux ARM - it came from Omarchy's repository, which builds
+# it against a hyprgraphics it does not publish for aarch64. pacman then has
+# one candidate for each half of the pair and the two disagree forever.
+hyprland_matches_alarm() {
+  pacman -Qq hyprland >/dev/null 2>&1 || return 1
+  local need have
+  need="$(pacman -Qi hyprland 2>/dev/null | sed -n 's/^Provides *: *//p' | tr ' ' '\n' \
+          | sed -n 's/^libhyprgraphics\.so=\([0-9]*\)-64$/\1/p' | head -n1)"
+  have="$(pacman -Qi hyprgraphics 2>/dev/null | sed -n 's/^Provides *: *//p' | tr ' ' '\n' \
+          | sed -n 's/^libhyprgraphics\.so=\([0-9]*\)-64$/\1/p' | head -n1)"
+  [[ -n "$need" && "$need" == "$have" ]]
+}
+
+# Install Hyprland from Arch Linux ARM, explicitly, by repository.
+#
+# `pacman -S hyprland` resolves against the whole configuration and Omarchy's
+# repository comes FIRST in it (that is deliberate: Omarchy must win for its own
+# packages). "first takes precedence ... regardless of version number" is what
+# pacman.conf(5) says, so asking in the normal way always lands on Omarchy's
+# broken build. Naming the repository is the one form that steps around the
+# order, and "an enabled repository can be operated on explicitly, regardless
+# of the Usage level" is the documented guarantee for it.
+#
+# This is what the reference project does, and it does it by having no [omarchy]
+# section at all: on that stick `pacman -S hyprland` can only mean ALARM's.
+install_hyprland_from_alarm() {
+  install_pkg_stubborn alarm/hyprland && return 0
+  # A rootfs whose mirrorlist is stale may not have the package yet.
+  pacman -Syy --noconfirm >>/var/log/omarchy-install.log 2>&1 || true
+  install_pkg_stubborn alarm/hyprland && return 0
+  # Say what ALARM actually offers, so the next run does not have to guess.
+  local al
+  al="$(pacman -Si alarm/hyprland 2>/dev/null | sed -n 's/^Version *: *//p' | head -n1)"
+  if [[ -n "$al" ]]; then
+    warn "Arch Linux ARM publishes hyprland $al but it will not install here."
+  else
+    warn "Arch Linux ARM does not offer hyprland at all in the current sync data."
+  fi
+  return 1
+}
+
 install_hyprland_first() {
-  pacman -Qq hyprland >/dev/null 2>&1 && { log "hyprland already installed"; return 0; }
+  if pacman -Qq hyprland >/dev/null 2>&1; then
+    if hyprland_matches_alarm; then
+      log "hyprland already installed and it matches ALARM's hyprgraphics"
+      return 0
+    fi
+    # Installed, but built against a hyprgraphics that does not exist: the
+    # twelfth run's state. Installing it again cannot help - the README said so
+    # and it was right - but REPLACING it with ALARM's build can, because that
+    # build is made against the hyprgraphics the same mirror publishes.
+    log "hyprland is installed but its sonames do not match: replacing it with Arch Linux ARM's build"
+    if install_hyprland_from_alarm; then
+      log "hyprland replaced with Arch Linux ARM's build"
+      return 0
+    fi
+    warn "  Arch Linux ARM's build did not install either; keeping the installed one"
+    return 0
+  fi
+
+  # The order matters, and it is the opposite of the first attempt: ALARM first.
+  # Its Hyprland and its hyprgraphics are built together, from the same tree, so
+  # they cannot disagree - which is exactly what the reference project relies on.
+  if install_hyprland_from_alarm; then
+    log "hyprland installed from Arch Linux ARM"
+    return 0
+  fi
+  warn "  Trying Omarchy's aarch64 repository instead..."
+
   install_pkg_stubborn hyprland && { log "hyprland installed (from Omarchy's aarch64 repository)"; return 0; }
 
   # The current hyprland wants a hyphenation library newer than the one the
