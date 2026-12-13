@@ -628,12 +628,11 @@ class VendoredInstaller(unittest.TestCase):
         self.assertEqual(text.count("omarchy-cmed: the ONLY change"), 1)
         self.assertEqual(text.count("omarchy-cmed: the second (and last) change"), 1)
         # 2 at first (the payload swap and the session), 3 since the shell
-        # notice, 5 since the desktop moved to the stick: the payload block was
-        # rewritten (no more in_chroot install), and the automatic first-boot
-        # setup was disarmed. This number is a guard: it counts the places this
-        # fork changes the vendored installer, so a change of that count must be
-        # deliberate - and it was, in both cases.
-        self.assertEqual(text.count("omarchy-cmed:"), 5, "unexpected extra fork marker")
+        # notice, 5 since the desktop moved to the stick, 6 since the upstream
+        # `pacman -Syu` was replaced by `-Sy` + install. This number is a guard:
+        # it counts the places this fork changes the vendored installer, so a
+        # change of that count must be deliberate - and each one was.
+        self.assertEqual(text.count("omarchy-cmed:"), 6, "unexpected extra fork marker")
 
     def test_the_chroot_paths_are_fixed(self):
         """in_chroot runs `env -i`, so a payload passed by variable would be
@@ -648,6 +647,8 @@ class VendoredInstaller(unittest.TestCase):
         self.assertNotIn("in_chroot /bin/bash /var/tmp/omarchy-cmed-payload/install-omarchy.sh", boot,
                          "the desktop is being installed during the stick build again")
         self.assertIn("$MNT/var/lib/omarchy-cmed/payload/20-session.sh", boot)
+        self.assertIn('ln -sfn /var/lib/omarchy-cmed/payload "$MNT/var/tmp/omarchy-cmed-payload"', boot,
+                      "the payload is copied twice onto the stick")
         self.assertIn("omarchy-cmed-payload", (REPO / "install.sh").read_text())
         payload = (self.VENDOR / "omarchy/install-omarchy.sh").read_text()
         for var in ("OMARCHY_LISTS", "OMARCHY_TEMPLATES", "OMARCHY_CMED_PACKAGES"):
@@ -1300,6 +1301,59 @@ class VendoredInstaller(unittest.TestCase):
         firstboot_writes = after[:after.index("else")].count("firstboot.pending")
         self.assertEqual(firstboot_writes, 1,
                          "the marker file is still written even though the unit is not armed")
+
+    def test_the_stick_build_does_not_upgrade_the_whole_rootfs(self):
+        """The last large cost, and the least visible.
+
+        Upstream installs its ten packages with `pacman -Syu`: a FULL SYSTEM
+        UPGRADE. On the image its author tested - extracted minutes earlier -
+        that upgrade is nearly free. The image actually served is a release
+        asset built on a fixed date (791 MiB, 2026-11-16), so by the time it is
+        extracted here it is weeks old, and the same `-Syu` re-downloads and
+        re-extracts every base package that moved: glibc, gcc, python, systemd,
+        mesa. Hundreds of megabytes written to a USB stick that has just had
+        4.5 GiB written to it.
+
+        None of the ten packages needs it: they are applications, not a system
+        library chain. The desktop install does its own full upgrade later, on
+        the machine, which is where an upgrade belongs."""
+        boot = (self.VENDOR / "install/install-usb.sh").read_text()
+        block = boot[boot.index("PKGS=\"wpa_supplicant"):]
+        block = block[:block.index("\n  fi\n")]
+
+        # The normal path must not upgrade.
+        self.assertIn("pacman -Sy --noconfirm", block)
+        self.assertIn("pacman -S --noconfirm --noprogressbar --needed", block)
+        first = block.index("pacman -S --noconfirm --noprogressbar --needed")
+        self.assertNotIn("-Syu", block[:first],
+                         "the stick build upgrades the whole rootfs again")
+
+        # But the slow path must still exist, or a version conflict becomes a
+        # dead end instead of a slow run.
+        self.assertIn("pacman -Syu", block[first:],
+                      "no fallback: a version conflict would have no way out")
+        self.assertIn("PKG_OK=0", block)
+
+    def test_the_package_step_says_it_is_alive(self):
+        """"More than an hour and still running" is what a silent step produces,
+        whether or not anything is wrong.
+
+        The extraction has MiB written. This step had nothing at all: pacman -Sy
+        then a transaction, and on a slow link the screen sits still. It cannot
+        report progress, but it can report elapsed time, which answers the only
+        question the user actually has."""
+        boot = (self.VENDOR / "install/install-usb.sh").read_text()
+        block = boot[boot.index("step_start packages"):]
+        block = block[:block.index("step_end")]
+
+        self.assertIn("elapsed", block, "the package step prints nothing while it runs")
+        self.assertIn("sleep 15", block)
+        # And it must stop, or the counter outlives the step it reports on.
+        self.assertIn('kill "$pkg_reporter"', block)
+        self.assertIn('wait "$pkg_reporter"', block)
+        # The line must say something useful, not just a number: that the cache
+        # survives is what tells the user a rerun is cheap.
+        self.assertIn("rerun", block)
 
     def test_a_missing_desktop_is_not_a_failed_stick(self):
         """`PKG_OK=0` used to be set when omarchy-desktop@ was absent.

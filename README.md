@@ -47,7 +47,7 @@ installations réelles sur un CM1406 ont eu lieu pour en arriver là.
 | Bureau Hyprland démarré tout seul | **pas encore observé sur cette machine** |
 | GPU Mali (libmali de ChromeOS + shim EGL) | chaîne installée, **rendu non observé** |
 | Clonage sur l'eMMC (`cmed-install-emmc`) | fourni, **pas encore essayé** |
-| Mécanique (syntaxe, bibliothèques, disposition) | 124 tests, sans matériel |
+| Mécanique (syntaxe, bibliothèques, disposition) | 129 tests, sans matériel |
 
 ### Le blocage, et comment il est contourné
 
@@ -157,7 +157,8 @@ interrompre le travail.
 |---|---|---|
 | Racine Arch Linux ARM (~800 Mo) | 5–15 min | **évitée** si le fichier est à côté de l'archive |
 | **Extraction sur la clé (4,5 Go, ~30 000 fichiers)** | **25 min en USB 3, jusqu'à 2 h en USB 2** | rien : c'est de l'écriture USB pure |
-| `pacman -Syu` (mise à jour complète de la racine) | 10–30 min | **évitée** à partir de la 2ᵉ installation (cache) |
+| ~~`pacman -Syu` (mise à jour complète de la racine)~~ | **plus pendant la fabrication** | remplacé par une installation directe des 10 paquets |
+| `pacman` : les 10 paquets de la console | 2–5 min | le cache de paquets survit d'une clé à l'autre |
 | ~~Paquets d'Omarchy (181 + dépendances)~~ | **plus pendant la fabrication** | faite depuis la clé : `sudo omarchy-cmed install` |
 
 Quatre choses ont été retirées du chemin critique et ne coûtent plus rien : le
@@ -198,6 +199,24 @@ Ce qui **reste** téléchargé, et qui ne peut pas être évité : ce que les d�
 publient après la fabrication de l'archive. Une clé installée aujourd'hui et
 reprise dans trois mois doit récupérer les mises à jour — c'est le prix d'un
 système à jour, pas un défaut de l'installeur.
+
+**Le `pacman -Syu` de l'upstream a été retiré du chemin normal.** L'upstream
+installe ses 10 paquets avec un `-Syu`, c'est-à-dire une **mise à jour complète
+du système**. Sur l'image que son auteur a testée, extraite quelques minutes plus
+tôt, c'est presque gratuit. L'image réellement servie est un fichier de release
+figé, construit le 16 novembre : au moment de l'extraction, elle a des semaines
+de retard. Le même `-Syu` re-télécharge alors **glibc, gcc, python, systemd,
+mesa…** — des centaines de mégaoctets écrits sur une clé qui vient d'en recevoir
+4,5 Gio.
+
+Aucun des 10 paquets n'en a besoin : ce sont des applications, pas une chaîne de
+bibliothèques système. La fabrication fait maintenant `-Sy` (rafraîchir les
+index) puis installe. **Le repli existe** : si un conflit de version apparaît,
+elle refait le `-Syu` complet, mais seulement dans ce cas.
+
+La mise à jour complète a lieu **plus tard, depuis la clé**, par
+`omarchy-cmed install` — sur la machine, sur le disque qui va servir. C'est là
+qu'elle a un sens.
 
 **Et cette archive ne bouge pas.** La racine Arch Linux ARM servie par défaut est
 un fichier de release GitHub figé : **791 Mio, construit le 16 novembre**. Elle
@@ -399,7 +418,7 @@ vendor/boot-arch-linux-on-CM1406/  l'installeur de base v1.70 et son payload Oma
 versions.env                   épinglages et empreintes de la version
 scripts/build-overlay.sh       l'archive de release (utilisée par les tests et la CI)
 scripts/sync-omarchy-lists.sh  mainteneur : rafraîchit listes + gabarits
-tests/                         124 tests : syntaxe bash, bibliothèques, disposition,
+tests/                         129 tests : syntaxe bash, bibliothèques, disposition,
                                cohérence, et un test par échec réellement observé
 docs/                          installation, récupération, guide, mises à jour, architecture,
                                disque interne, release
