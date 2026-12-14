@@ -33,8 +33,8 @@ ailleurs, et c'est dit exactement plus bas (§ *Ce qui est installé*).
 
 ## État
 
-**Le matériel est testé maintenant, et pas seulement la mécanique.** Onze
-installations réelles sur un CM1406 ont eu lieu pour en arriver là.
+**Le matériel est testé maintenant, et pas seulement la mécanique.** Plus de
+vingt installations réelles sur un CM1406 ont eu lieu pour en arriver là.
 
 | Domaine | État |
 |---|---|
@@ -47,9 +47,9 @@ installations réelles sur un CM1406 ont eu lieu pour en arriver là.
 | Bureau Hyprland démarré tout seul | **pas encore observé sur cette machine** |
 | GPU Mali (libmali de ChromeOS + shim EGL) | chaîne installée, **rendu non observé** |
 | Clonage sur l'eMMC (`cmed-install-emmc`) | fourni, **pas encore essayé** |
-| Mécanique (syntaxe, bibliothèques, disposition) | **142 tests**, sans matériel |
+| Mécanique (syntaxe, bibliothèques, disposition) | **156 tests**, sans matériel |
 
-**Ce que ces 142 tests ne prouvent pas.** Ils lisent le dépôt et exécutent des
+**Ce que ces 156 tests ne prouvent pas.** Ils lisent le dépôt et exécutent des
 fonctions bash sur des faux périphériques : ils attrapent une liste de paquets
 vide, un état rattaché au mauvais support, un GID en collision. Ils ne font pas
 démarrer un noyau. Rien ici ne remplace un démarrage sur la CM1406, et il n'y a
@@ -186,8 +186,8 @@ interrompre le travail.
 Quatre choses ont été retirées du chemin critique et ne coûtent plus rien : le
 compteur qui parcourait les 30 000 fichiers toutes les 15 secondes (480 parcours
 complets sur une extraction de 2 h), la transaction de 181 paquets qui échouait
-puis se rejouait paquet par paquet (voir plus bas : elle se dichotomise
-maintenant, 47 appels au lieu de 362), et le double `sync` qui purgait deux fois
+puis se rejouait paquet par paquet (voir plus bas : elle se résout
+maintenant en UN appel, au lieu de 183), et le double `sync` qui purgait deux fois
 tout le cache d'écriture, et le montage de la clé avec les options du noyau
 (`data=ordered`, `barrier=1`, `relatime`) qui font payer une synchronisation par
 transaction de métadonnées — sur ~40 000 créations de fichiers, c'est la vraie
@@ -395,14 +395,14 @@ licence sont dans `vendor/boot-arch-linux-on-CM1406/ORIGINE.md`.
 
 ### Ce que l'installateur d'Omarchy fait, étape par étape
 
-C'est ce que onze essais réels ont appris à rendre robuste. Chaque étape existe
+C'est ce que plus de vingt essais réels ont appris à rendre robuste. Chaque étape existe
 à cause d'un échec observé.
 
 | Étape | Rôle | L'échec qui l'a fait ajouter |
 |---|---|---|
 | 4a | réparer les entrées pacman sans `desc` | `could not open file …/desc` : une écriture interrompue cassait toute résolution |
 | 4b | `pacman -Syu` avant les paquets | `libhyprutils.so=9-64` : la racine était trop vieille pour le `hyprland` du dépôt |
-| 4e | `hyprland` retiré du lot, installé seul | une transaction de 181 paquets échouait à cause de lui, puis les 180 autres passaient **un par un** |
+| 4e | `hyprland` retiré du lot, installé seul | une transaction de 181 paquets échouait à cause de lui ; il est installé à part, et les 180 autres passent maintenant en **une seule transaction** |
 | 4c | retenir les mises à jour impossibles | `cannot be UPGRADED` : réessayer indéfiniment ne sert à rien, il faut garder ce qui marche |
 | 4d | installer les fournisseurs de polices d'avance | `There are 14 providers available for ttf-font` : `--noconfirm` ne sait pas choisir parmi 14 |
 | 5 | filtrer avec `pacman -Sp`, sauter l'insatisfiable, sortir `hyprland` du lot | un paquet impossible refusait les 160 autres, et le repli les installait un par un |
@@ -442,6 +442,14 @@ omarchy-cmed payload             # ce que la clé garde pour se réparer elle-m�
 sudo cmed-install-emmc --erase-chromeos --copy   # ChromeOS effacé, tout le disque
 ```
 
+Si l'installation des paquets de la console échoue pendant la fabrication, le
+script en imprime maintenant la cause : chaque étape (trousseau, rafraîchissement
+des bases, installation) a son propre statut, et la sortie complète de `pacman`
+est conservée dans `/var/tmp/pacman-target.log`. Les 25 dernières lignes
+s'affichent à l'écran. Sans ce fichier, un échec de paquet ne disait rien : la
+sortie partait vers `/dev/null` et l'écran ne montrait qu'un avertissement
+générique sur le réseau.
+
 Les outils de diagnostic de l'installeur de base (`tarkin-diag`,
 `tarkin-gpu-check`, `check-usb.sh`) sont conservés : ils connaissent cette carte
 mieux que tout ce qui pourrait être réécrit ici.
@@ -462,7 +470,7 @@ vendor/boot-arch-linux-on-CM1406/  l'installeur de base v1.70 et son payload Oma
 versions.env                   épinglages et empreintes de la version
 scripts/build-overlay.sh       l'archive de release (utilisée par les tests et la CI)
 scripts/sync-omarchy-lists.sh  mainteneur : rafraîchit listes + gabarits
-tests/                         129 tests : syntaxe bash, bibliothèques, disposition,
+tests/                         156 tests : syntaxe bash, bibliothèques, disposition,
                                cohérence, et un test par échec réellement observé
 docs/                          installation, récupération, guide, mises à jour, architecture,
                                disque interne, release
