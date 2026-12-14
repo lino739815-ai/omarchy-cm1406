@@ -1403,13 +1403,63 @@ else
   # If a version conflict does appear, the fallback is explicit and costs the
   # old behaviour only when it is actually required.
   PKGS="wpa_supplicant iw pciutils seatd cage foot foot-terminfo ttf-dejavu sudo nano"
-  in_chroot /bin/bash -c "pacman-key --init >/dev/null 2>&1 && pacman-key --populate archlinuxarm >/dev/null 2>&1 && pacman -Sy --noconfirm --noprogressbar >/dev/null 2>&1 && pacman -S --noconfirm --noprogressbar --needed --ignore linux-aarch64,linux-aarch64-headers $PKGS" \
-    || {
-      echo "[i] installing without a system upgrade did not work; retrying with one."
-      echo "    (this is the slow path: a full upgrade of the rootfs)"
-      in_chroot /bin/bash -c "pacman -Syu --noconfirm --noprogressbar --needed --ignore linux-aarch64,linux-aarch64-headers $PKGS" \
-        || { PKG_OK=0; echo "[!] Package install failed (no network from this shell?)." >&2; }
-    }
+
+  # Why each stage is now checked, logged, and retried on its own.
+  #
+  # This used to be ONE shell line:
+  #
+  #   pacman-key --init >/dev/null && pacman-key --populate >/dev/null &&
+  #   pacman -Sy >/dev/null && pacman -S --needed $PKGS
+  #
+  # Every stage was silent, and the line failed if ANY stage failed. A run
+  # that reached the end with no error printed could still have installed
+  # nothing: the 21st run's photograph shows "reinstall found in the rootfs",
+  # then the package step, then `sudo is missed in the rootfs: /usr/bin/sudo`
+  # and PKG_OK=0 - with not one line of pacman's own output to say why.
+  #
+  # Worse, the fallback message ("installing without a system upgrade did not
+  # work; retrying with one") did not appear either, which means `pacman -Sy`
+  # itself succeeded and `pacman -S` was what failed - almost certainly a
+  # dependency that the weeks-old rootfs cannot satisfy against today's
+  # databases. The slow full-upgrade path never ran, because the `||` only
+  # covered the whole chain and the chain's exit status was already decided.
+  #
+  # So: each stage is its own command with its own status, its output goes to
+  # the log AND to a file we can show on failure, and the fallback triggers on
+  # the failure of the INSTALL, not of the keyring.
+  local pkg_log="$WORK/pacman-target.log"
+  : >"$pkg_log" 2>/dev/null || true
+  pkg_fail() {
+    # Print what pacman actually said, trimmed. Without this the only symptom
+    # was "is missed in the rootfs", which names the package but not the cause.
+    echo "[!] $1" >&2
+    tail -n 25 "$pkg_log" 2>/dev/null | sed 's/^/      /' >&2 || true
+    PKG_OK=0
+  }
+
+  # 1. keyring. Its failure is fatal for a different reason (nothing can be
+  #    verified), and it is cheap to say so precisely.
+  if ! in_chroot /bin/bash -c "pacman-key --init && pacman-key --populate archlinuxarm" >>"$pkg_log" 2>&1; then
+    pkg_fail "The Arch Linux ARM keyring could not be initialised in the target; no package can be installed without it."
+  fi
+
+  # 2. databases.
+  db_ok=1
+  in_chroot /bin/bash -c "pacman -Sy --noconfirm --noprogressbar" >>"$pkg_log" 2>&1 || db_ok=0
+  if (( db_ok == 0 )); then
+    pkg_fail "Could not refresh the package databases (no network in the target?)."
+  fi
+
+  # 3. the install itself, and only now the slow path.
+  if (( db_ok )); then
+    if ! in_chroot /bin/bash -c "pacman -S --noconfirm --noprogressbar --needed --ignore linux-aarch64,linux-aarch64-headers $PKGS" >>"$pkg_log" 2>&1; then
+      echo "[i] installing against the old rootfs did not work; retrying with a full upgrade."
+      echo "    (this is the slow path: a full upgrade of the rootfs, on the stick)"
+      if ! in_chroot /bin/bash -c "pacman -Syu --noconfirm --noprogressbar --needed --ignore linux-aarch64,linux-aarch64-headers $PKGS" >>"$pkg_log" 2>&1; then
+        pkg_fail "The packages could not be installed, even with a full upgrade of the rootfs."
+      fi
+    fi
+  fi
   fi
   kill "$pkg_reporter" 2>/dev/null || true
   wait "$pkg_reporter" 2>/dev/null || true
@@ -1577,8 +1627,19 @@ if [[ "$PKG_OK" != 1 && "${ALLOW_NO_PKGS:-0}" != 1 ]]; then
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 [!] WARNING: the packages (wpa_supplicant, cage, foot, seatd, sudo, ...) could NOT all
     be installed on the stick. The system will probably boot but may have no
-    on-screen terminal and no Wi-Fi tools.
-    Fix the network (see README, "Troubleshooting") and run the same command again:
+    on-screen terminal and no Wi-Fi tools - and without sudo you cannot even
+    become root once it has booted.
+
+    The reason is printed above, copied from pacman itself. Two causes, and
+    they need different fixes:
+
+      - no network in the target   -> connect the machine, then rerun
+      - a dependency that cannot be
+        satisfied by this rootfs   -> the full-upgrade fallback has already
+                                      been tried; the log is on this line:
+                                      /var/tmp/pacman-target.log
+
+    Either way, this is retryable without starting over:
         sudo bash install.sh     (it resumes and retries only the package step)
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 WARN

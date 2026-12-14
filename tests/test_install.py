@@ -1414,19 +1414,27 @@ echo "RESULT=$result"
         library chain. The desktop install does its own full upgrade later, on
         the machine, which is where an upgrade belongs."""
         boot = (self.VENDOR / "install/install-usb.sh").read_text()
+        # The block ends where the package step ends, not at the first `fi`:
+        # the step now has inner `fi`s of its own (keyring, databases, install),
+        # and cutting at the first one truncated the region before the
+        # `pacman -Sy` that this test exists to find.
         block = boot[boot.index("PKGS=\"wpa_supplicant"):]
-        block = block[:block.index("\n  fi\n")]
+        block = block[:block.index("unmask_hooks")]
 
-        # The normal path must not upgrade.
-        self.assertIn("pacman -Sy --noconfirm", block)
-        self.assertIn("pacman -S --noconfirm --noprogressbar --needed", block)
-        first = block.index("pacman -S --noconfirm --noprogressbar --needed")
-        self.assertNotIn("-Syu", block[:first],
+        # The normal path must not upgrade. The exact call shape changed (each
+        # stage now has its own status and its own log line, because one silent
+        # chain line hid the cause of a real failure), so this asserts the
+        # CONSTRAINT rather than a literal string: refresh the databases first,
+        # install with -S, and no -Syu before the install.
+        self.assertIn("pacman -Sy --noconfirm", block,
+                      "the databases are no longer refreshed before installing")
+        install_at = block.index("pacman -S --noconfirm --noprogressbar --needed")
+        self.assertNotIn("-Syu", block[:install_at],
                          "the stick build upgrades the whole rootfs again")
 
         # But the slow path must still exist, or a version conflict becomes a
         # dead end instead of a slow run.
-        self.assertIn("pacman -Syu", block[first:],
+        self.assertIn("pacman -Syu", block[install_at:],
                       "no fallback: a version conflict would have no way out")
         self.assertIn("PKG_OK=0", block)
 
@@ -2482,6 +2490,68 @@ echo "essential=[${essential[*]:-}]"
         self.assertIn("essential=[]", run(["foo", "bar"], hypr="yes"))
         # omarchy skipped is essential.
         self.assertIn("omarchy", run(["omarchy"], hypr="yes"))
+
+class PackageStepDiagnosis(unittest.TestCase):
+    """The package step must say WHY it failed.
+
+    The 21st run's photograph: "reinstall found in the rootfs", then the
+    package step, then `sudo is missed in the rootfs: /usr/bin/sudo` and
+    PKG_OK=0. Not one line of pacman's own output, so the cause was
+    unknowable from the screen - and the fallback's own message never
+    appeared, which means the failure was in `pacman -S`, not in `pacman -Sy`.
+    """
+
+    def setUp(self):
+        self.script = (REPO / "vendor/boot-arch-linux-on-CM1406/install/install-usb.sh").read_text()
+        self.code = "\n".join(l for l in self.script.splitlines()
+                               if not l.lstrip().startswith("#"))
+        self.block = self.code[self.code.index('PKGS="wpa_supplicant'):]
+        self.block = self.block[:self.block.index("unmask_hooks")]
+
+    def test_the_keyring_databases_and_install_have_separate_statuses(self):
+        """They used to be one `&&` chain whose output went to /dev/null."""
+        # No single chain that swallows everything any more.
+        self.assertNotIn(
+            'pacman-key --populate archlinuxarm >/dev/null 2>&1 && pacman -Sy',
+            self.block,
+            "the keyring/database/install chain is back, and it hides the cause")
+        # Each stage is its own command with its own test.
+        self.assertIn("pacman-key --init", self.block)
+        self.assertIn("db_ok=0", self.block, "the database refresh has no status")
+        self.assertIn("pacman -S --noconfirm --noprogressbar --needed", self.block)
+
+    def test_pacman_output_is_kept_and_shown_on_failure(self):
+        """Without this the screen says "sudo is missed" and nothing else."""
+        self.assertIn("pkg_log", self.block,
+                      "pacman's output is discarded again")
+        self.assertNotIn('pacman -Sy --noconfirm --noprogressbar >/dev/null 2>&1',
+                         self.block,
+                         "the database refresh discards its error output again")
+        # The failure handler must print the tail of that log.
+        self.assertIn("tail -n", self.block)
+        self.assertIn("PKG_OK=0", self.block)
+
+    def test_the_full_upgrade_fallback_triggers_on_the_install_not_the_keyring(self):
+        """The old `||` covered the whole chain, so by the time the install
+        failed the fallback had already been decided."""
+        install_at = self.block.index("pacman -S --noconfirm --noprogressbar --needed")
+        after = self.block[install_at:]
+        self.assertIn("pacman -Syu", after)
+        # The retry must be inside the failure branch of the install itself.
+        self.assertIn("if ! in_chroot", after[:400],
+                      "the fallback is not bound to the install's own failure")
+
+    def test_the_final_warning_does_not_blame_only_the_network(self):
+        """"Fix the network" was wrong advice for a dependency conflict - and
+        without sudo the machine cannot even become root."""
+        # Searched in the RAW script: the warning is a here-doc, so its text is
+        # not a comment, but the surrounding narration is.
+        warn = self.script[self.script.index("WARNING: the packages"):]
+        warn = warn[:warn.index("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\nWARN")]
+        self.assertIn("sudo", warn,
+                      "the warning does not say that sudo is what is missing")
+        self.assertIn("pacman-target.log", warn,
+                      "the warning does not point at the log that has the cause")
 
 if __name__ == "__main__":
     unittest.main()
