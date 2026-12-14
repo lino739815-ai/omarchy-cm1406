@@ -2553,5 +2553,34 @@ class PackageStepDiagnosis(unittest.TestCase):
         self.assertIn("pacman-target.log", warn,
                       "the warning does not point at the log that has the cause")
 
+class ChrootStringSafety(unittest.TestCase):
+    """The chroot block is a single-quoted shell string.
+
+    One apostrophe inside it - in a comment, which looks harmless - closes the
+    string early and breaks the whole installer. That happened while editing
+    it: `bash -n` caught it as "syntax error near unexpected token `$0'", 50
+    lines further down, where nothing looked wrong.
+    """
+
+    def test_no_apostrophe_inside_the_chroot_block(self):
+        script = (REPO / "vendor/boot-arch-linux-on-CM1406/install/install-usb.sh").read_text()
+        open_marker = "unshare --mount --pid --fork --propagation private bash -c '"
+        start = script.index(open_marker) + len(open_marker)
+        end = script.index("' _ ", start)
+        body = script[start:end]
+        self.assertEqual(
+            body.count("'"), 0,
+            "an apostrophe inside the single-quoted chroot block closes it early")
+        # The two things that must survive inside it.
+        self.assertIn("exec chroot", body)
+        self.assertIn("CMED_PKG_STORE", body)
+
+    def test_the_installer_still_parses(self):
+        """A direct guard: the whole file must be valid bash."""
+        out = subprocess.run(
+            ["bash", "-n", str(REPO / "vendor/boot-arch-linux-on-CM1406/install/install-usb.sh")],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
 if __name__ == "__main__":
     unittest.main()

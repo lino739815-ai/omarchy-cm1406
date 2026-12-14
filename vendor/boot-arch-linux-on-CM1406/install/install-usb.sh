@@ -131,10 +131,17 @@ in_chroot() {
     # fetched - the store is on the ChromeOS side, so a reformat of the stick
     # cannot destroy it.
     #
-    # An explicit CacheDir is also set in the pacman.conf of the target, at
-    # this same path. Without it pacman extracts every package it downloads, so
-    # each byte is written to the stick TWICE: once as the .pkg.tar.zst, once as
-    # the files inside it. At USB 2 write speed that is the difference between a
+    # /var/cache/pacman/pkg is the DEFAULT CacheDir, so binding the store onto
+    # that exact path needs no configuration in the target: pacman writes its
+    # downloads there and finds them there on the next run. (An earlier version
+    # of this comment claimed an explicit CacheDir was ALSO set in the pacman
+    # configuration of the target. It was not - grep found no such line - and
+    # the mechanism never needed one. See the note at the top of this block:
+    # no apostrophe may appear in here, the whole block sits inside a
+    # single-quoted shell string and one would close it early.)
+    # Without the bind, pacman extracts every package it downloads, so each
+    # byte is written to the stick TWICE: once as the .pkg.tar.zst, once as the
+    # files inside it. At USB 2 write speed that is the difference between a
     # 2 GiB download costing 2 GiB of writing and costing 4 GiB of it.
     #
     # A package cache that outlives the stick.
