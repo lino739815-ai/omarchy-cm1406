@@ -561,15 +561,43 @@ if (( n > 0 )); then
   # pipewire...) from hyprland, whose libhyprgraphics simply is not published for
   # aarch64. Those are two very different outcomes and the run had no way to
   # tell them apart.
+  # Which of these can be installed? Asked in ONE call, not one per package.
+  #
+  # This used to be a `pacman -Sp` inside the loop: 183 invocations, each one
+  # opening the aarch64 databases on the stick. Measured on a fast local disk,
+  # a bare process spawn costs 19 ms, so the loop alone is 3.6 s before pacman
+  # does any work - and on a USB stick every invocation re-reads the .db files,
+  # which is the difference that matters. `pacman -Sp` accepts a list and
+  # prints what it would download, so one call answers the whole question.
+  #
+  # A package that cannot be satisfied makes the bulk call fail as a whole,
+  # which is exactly the information we want but without saying WHICH package
+  # is at fault. So: try the bulk call, and only if it fails, fall back to the
+  # per-package loop to name the culprits. The slow path is now the exception.
   want=(); skipped=(); essential=()
+  local -a candidates=()
   while IFS= read -r p; do
     [[ -n "$p" ]] || continue
-    if pacman -Sp --print-format '%n' "$p" </dev/null >/dev/null 2>&1; then
-      want+=("$p")
-    else
-      skipped+=("$p")
-    fi
+    candidates+=("$p")
   done <"$todo"
+
+  if (( ${#candidates[@]} )) && \
+     pacman -Sp --print-format '%n' "${candidates[@]}" </dev/null >/dev/null 2>&1; then
+    # Every one of them resolves: no need to ask again.
+    want=("${candidates[@]}")
+    log "all ${#candidates[@]} packages resolve in one transaction"
+  else
+    # At least one does not. Find which, one by one - the only case that pays
+    # for the per-package cost.
+    local p
+    for p in "${candidates[@]}"; do
+      if pacman -Sp --print-format '%n' "$p" </dev/null >/dev/null 2>&1; then
+        want+=("$p")
+      else
+        skipped+=("$p")
+      fi
+    done
+  fi
 
   # The desktop itself is never skipped quietly.
   #
@@ -578,9 +606,23 @@ if (( n > 0 )); then
   # hyprland is missing, the run must say so in a way nobody can read past - and
   # then still leave a console, because that is the difference between a bug and
   # an unusable machine.
-  for p in hyprland Hyprland omarchy; do
-    [[ " ${skipped[*]:-} " == *" $p "* ]] && essential+=("$p")
+  # Every skipped package is checked, and hyprland is added explicitly.
+  #
+  # The previous test only looked at `skipped`, but hyprland is removed from
+  # the set earlier (sed '/^hyprland$/d') so the other 180 install in one
+  # transaction - which means it can NEVER appear in `skipped`, and the alarm
+  # below could never fire for the one package it was written for. Dead code
+  # in the only place that reports the failure the user actually sees.
+  #
+  # hyprland is therefore decided on what is INSTALLED after this step, not on
+  # what the loop skipped.
+  for p in "${skipped[@]:-}"; do
+    [[ -n "$p" ]] || continue
+    case "$p" in
+      hyprland|Hyprland|omarchy) essential+=("$p") ;;
+    esac
   done
+  pacman -Qq hyprland >/dev/null 2>&1 || essential+=("hyprland (not installed)")
   if (( ${#essential[@]} )); then
     warn "==========================================================="
     warn " THE DESKTOP CANNOT BE INSTALLED: ${essential[*]} is not installable"

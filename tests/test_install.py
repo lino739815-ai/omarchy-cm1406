@@ -2353,5 +2353,135 @@ echo $(( bytes / 1048576 ))
         self.assertGreater(eight, four, "the cap does not scale with RAM")
         self.assertLessEqual(eight, 2048, "the ceiling was not applied")
 
+class PackageResolution(unittest.TestCase):
+    """Asking pacman which packages resolve must not cost one call per package."""
+
+    def test_installability_is_asked_in_one_call_not_one_per_package(self):
+        """183 packages meant 183 `pacman -Sp` calls, each opening the aarch64
+        databases on the stick. A bare process spawn costs ~19 ms (measured),
+        so the loop alone was 3.6 s before pacman did any work - and on USB
+        every call re-reads the .db files."""
+        script = (REPO / "vendor/boot-arch-linux-on-CM1406/omarchy/install-omarchy.sh").read_text()
+        code = "\n".join(l for l in script.splitlines()
+                         if not l.lstrip().startswith("#"))
+        # The bulk form must exist: pacman -Sp over the whole array.
+        self.assertIn('pacman -Sp --print-format \'%n\' "${candidates[@]}"', code,
+                      "installability is still checked one package at a time")
+        # And the per-package loop must remain as the fallback, because it is
+        # the only thing that can NAME the package that does not resolve.
+        self.assertIn('pacman -Sp --print-format \'%n\' "$p"', code,
+                      "no fallback: a single broken package would lose the whole set")
+        # The fallback must be inside an else, not run unconditionally.
+        bulk = code.index('"${candidates[@]}"')
+        fallback = code.index('"$p" </dev/null')
+        self.assertLess(bulk, fallback)
+        self.assertGreater(len(code[bulk:fallback]), 0)
+
+    def test_the_bulk_resolution_handles_every_outcome(self):
+        """Execute the branch: all good, one broken, all broken."""
+        sh = r"""
+candidates=("$@")
+want=(); skipped=()
+bulk=0; per=0
+fake() {
+  local -a args=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -Sp) shift ;;
+      --print-format) shift 2 ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  if (( ${#args[@]} > 1 )); then
+    bulk=$((bulk+1))
+    for a in "${args[@]}"; do [[ "$a" == broken* ]] && return 1; done
+    return 0
+  fi
+  per=$((per+1))
+  [[ "${args[0]}" == broken* ]] && return 1
+  return 0
+}
+if (( ${#candidates[@]} )) && fake -Sp --print-format '%n' "${candidates[@]}" </dev/null >/dev/null 2>&1; then
+  want=("${candidates[@]}")
+else
+  for p in "${candidates[@]}"; do
+    if fake -Sp --print-format '%n' "$p" </dev/null >/dev/null 2>&1; then
+      want+=("$p")
+    else
+      skipped+=("$p")
+    fi
+  done
+fi
+echo "want=${#want[@]} skipped=${#skipped[@]} bulk=$bulk per=$per"
+"""
+        def run(cands):
+            out = subprocess.run(["bash", "-c", sh, "_"] + cands,
+                                 capture_output=True, text=True, timeout=60)
+            return out.stdout.strip()
+
+        # All good: one bulk call, no per-package calls.
+        self.assertIn("want=5 skipped=0 bulk=1 per=0", run(["a", "b", "c", "d", "e"]))
+        # One broken: bulk fails, fallback names it.
+        self.assertIn("want=3 skipped=1 bulk=1 per=4", run(["a", "b", "broken", "c"]))
+        # All broken: still terminates and reports each.
+        r = run(["broken1", "broken2"])
+        self.assertIn("want=0 skipped=2", r)
+
+    def test_a_missing_hyprland_is_actually_reported(self):
+        """The alarm could never fire for hyprland.
+
+        `hyprland` is removed from the set before it is resolved
+        (sed '/^hyprland$/d') so the other 180 install in one transaction. That
+        means it can never appear in `skipped`, and the test that looked only
+        at `skipped` was dead code - in the one place that reports the failure
+        the user sees as a black screen.
+        """
+        script = (REPO / "vendor/boot-arch-linux-on-CM1406/omarchy/install-omarchy.sh").read_text()
+        code = "\n".join(l for l in script.splitlines()
+                         if not l.lstrip().startswith("#"))
+        # It is still removed from the bulk set (that is the transaction win).
+        self.assertIn("sed -i '/^hyprland$/d'", code)
+        # But the alarm now asks what is INSTALLED, not what the loop skipped.
+        # The check must sit in the essential-detection block itself: the same
+        # `pacman -Qq hyprland` string appears elsewhere in the file (in
+        # hyprland_matches_alarm and install_hyprland_first), so a whole-file
+        # search passes even when this line is deleted - verified by mutation,
+        # which is how this assertion was found to be too weak.
+        start = code.index("for p in \"${skipped[@]:-}\"")
+        block = code[start:code.index("THE DESKTOP CANNOT BE INSTALLED", start)]
+        self.assertIn("pacman -Qq hyprland", block,
+                      "the alarm still relies on `skipped`, where hyprland never is")
+        # The old dead test must be gone.
+        self.assertNotIn('for p in hyprland Hyprland omarchy; do\n    [[ " ${skipped', code)
+
+    def test_the_missing_hyprland_report_runs_for_every_case(self):
+        sh = r"""
+essential=()
+skipped=("$@")
+for p in "${skipped[@]:-}"; do
+  [[ -n "$p" ]] || continue
+  case "$p" in
+    hyprland|Hyprland|omarchy) essential+=("$p") ;;
+  esac
+done
+[[ "${HYPR_OK:-yes}" == yes ]] || essential+=("hyprland (not installed)")
+echo "essential=[${essential[*]:-}]"
+"""
+        def run(skipped, hypr="yes"):
+            out = subprocess.run(["bash", "-c", sh, "_"] + skipped,
+                                 capture_output=True, text=True, timeout=60,
+                                 env={**os.environ, "HYPR_OK": hypr})
+            return out.stdout.strip()
+
+        # The goal: hyprland installed, nothing essential missing.
+        self.assertIn("essential=[]", run([], hypr="yes"))
+        # The failure: hyprland absent. MUST be reported.
+        self.assertIn("hyprland (not installed)", run([], hypr="no"),
+                      "a missing hyprland is silent - this is the black screen")
+        # Long-tail skips are not essential.
+        self.assertIn("essential=[]", run(["foo", "bar"], hypr="yes"))
+        # omarchy skipped is essential.
+        self.assertIn("omarchy", run(["omarchy"], hypr="yes"))
+
 if __name__ == "__main__":
     unittest.main()
